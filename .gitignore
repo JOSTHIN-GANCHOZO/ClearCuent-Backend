@@ -1,0 +1,16 @@
+# Dependencias y compilación
+node_modules/
+dist/
+coverage/
+
+# Secretos (D-05, D-08): solo se versiona .env.example
+.env
+.env.*
+!.env.example
+
+# Sistema y editor
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

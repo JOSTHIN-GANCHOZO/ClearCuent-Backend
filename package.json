@@ -1,0 +1,54 @@
+{
+  "name": "clearcuent-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --no-error-on-unmatched-pattern",
+    "typecheck": "tsc -p tsconfig.tests.json --noEmit",
+    "test": "jest",
+    "test:runner": "jest --listTests",
+    "format": "prettier --write \"{src,tests}/**/*.ts\" jest.config.cjs eslint.config.mjs tsconfig.json tsconfig.tests.json package.json .prettierrc.json",
+    "format:check": "prettier --check \"{src,tests}/**/*.ts\" jest.config.cjs eslint.config.mjs tsconfig.json tsconfig.tests.json package.json .prettierrc.json"
+  },
+  "dependencies": {
+    "@sentry/node": "^11.14.0",
+    "argon2": "^0.45.2",
+    "expo-server-sdk": "^8.0.0",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.6.0",
+    "pg": "^8.23.1",
+    "sequelize": "^6.37.8",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@swc/core": "^1.16.22",
+    "@swc/jest": "^0.2.39",
+    "@types/express": "^5.0.6",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.19.2",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "@types/swagger-ui-express": "^4.1.8",
+    "eslint": "^10.15.0",
+    "jest": "^30.5.2",
+    "prettier": "^3.10.1",
+    "sequelize-cli": "^6.6.5",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.73.0"
+  }
+}
