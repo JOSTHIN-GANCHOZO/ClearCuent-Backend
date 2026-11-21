@@ -1,0 +1,51 @@
+import { z } from 'zod';
+
+const esquemaBaseDatos = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  DATABASE_URL: z.string().trim().min(1).optional(),
+  DATABASE_TEST_URL: z.string().trim().min(1).optional(),
+});
+
+const esquemaAuth = z.object({
+  JWT_ACCESS_SECRET: z.string().min(1),
+  JWT_REFRESH_SECRET: z.string().min(1),
+});
+
+const validarSecreto = (nombre: string, secreto: string): Uint8Array => {
+  const bytes = new TextEncoder().encode(secreto);
+  if (bytes.byteLength < 32) {
+    throw new Error(`${nombre} debe tener al menos 32 bytes`);
+  }
+  return bytes;
+};
+
+export interface ConfiguracionAuth {
+  secretoAcceso: Uint8Array;
+  secretoRenovacion: Uint8Array;
+}
+
+export const obtenerConfiguracionAuth = (): ConfiguracionAuth => {
+  const entorno = esquemaAuth.parse(process.env);
+  const secretoAcceso = validarSecreto('JWT_ACCESS_SECRET', entorno.JWT_ACCESS_SECRET);
+  const secretoRenovacion = validarSecreto('JWT_REFRESH_SECRET', entorno.JWT_REFRESH_SECRET);
+
+  if (entorno.JWT_ACCESS_SECRET === entorno.JWT_REFRESH_SECRET) {
+    throw new Error('Los secretos JWT deben ser diferentes');
+  }
+
+  return { secretoAcceso, secretoRenovacion };
+};
+
+export const obtenerUrlBaseDatos = (): string => {
+  const entorno = esquemaBaseDatos.parse(process.env);
+  const url = entorno.NODE_ENV === 'test' ? entorno.DATABASE_TEST_URL : entorno.DATABASE_URL;
+
+  if (!url) {
+    const nombre = entorno.NODE_ENV === 'test' ? 'DATABASE_TEST_URL' : 'DATABASE_URL';
+    throw new Error(`Falta la variable ${nombre}`);
+  }
+
+  return url;
+};
+
+export const esProduccion = (): boolean => process.env.NODE_ENV === 'production';

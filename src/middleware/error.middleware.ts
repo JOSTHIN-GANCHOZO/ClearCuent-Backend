@@ -1,0 +1,67 @@
+import type { NextFunction, Request, Response } from 'express';
+
+import { ErrorAuth } from '../services/auth.service.js';
+
+const respuestasAuth = {
+  credenciales_invalidas: {
+    estado: 401,
+    mensaje: 'Correo o contraseña incorrectos',
+  },
+  acceso_bloqueado: {
+    estado: 429,
+    mensaje: 'Acceso bloqueado temporalmente. Intenta nuevamente más tarde',
+  },
+  otra_sesion_activa: {
+    estado: 409,
+    mensaje: 'Existe una sesión activa en otro dispositivo',
+  },
+  datos_invalidos: {
+    estado: 400,
+    mensaje: 'Los datos enviados no son válidos',
+  },
+} as const;
+
+export const manejarErrores = (
+  error: unknown,
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void => {
+  void next;
+
+  if (error instanceof SyntaxError && Object.hasOwn(error, 'body')) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'El cuerpo JSON no es válido',
+        detalles: [],
+      },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorAuth) {
+    const respuesta = respuestasAuth[error.codigo];
+    if (error.reintentarEnSegundos) {
+      res.setHeader('Retry-After', String(error.reintentarEnSegundos));
+    }
+    res.status(respuesta.estado).json({
+      error: {
+        codigo: error.codigo,
+        mensaje: respuesta.mensaje,
+        detalles: [],
+      },
+    });
+    return;
+  }
+
+  // RNF-04: el detalle técnico no se expone ni incluye datos de la solicitud.
+  console.error('Error interno no controlado');
+  res.status(500).json({
+    error: {
+      codigo: 'error_interno',
+      mensaje: 'No fue posible procesar la solicitud',
+      detalles: [],
+    },
+  });
+};
