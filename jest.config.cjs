@@ -1,6 +1,7 @@
 /** @type {import('jest').Config} */
 module.exports = {
   clearMocks: true,
+  extensionsToTreatAsEsm: ['.ts'],
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',
   },
@@ -17,7 +18,7 @@ module.exports = {
           target: 'es2023',
         },
         module: {
-          type: 'commonjs',
+          type: 'es6',
         },
       },
     ],

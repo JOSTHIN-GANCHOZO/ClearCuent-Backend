@@ -1,8 +1,25 @@
 import express from 'express';
 import helmet from 'helmet';
 
-export const app = express();
+import { esProduccion } from './config/entorno.js';
+import { manejarErrores } from './middleware/error.middleware.js';
+import { exigirHttps } from './middleware/https.middleware.js';
+import { crearLimiteGlobal } from './middleware/rateLimit.middleware.js';
+import { crearAuthRouter } from './routes/auth.routes.js';
 
-app.disable('x-powered-by');
-app.use(helmet());
-app.use(express.json());
+export const crearApp = (): express.Express => {
+  const app = express();
+  app.disable('x-powered-by');
+  if (esProduccion()) {
+    app.set('trust proxy', 1);
+  }
+  app.use(helmet());
+  app.use(exigirHttps);
+  app.use(crearLimiteGlobal());
+  app.use(express.json());
+  app.use('/api/v1/auth', crearAuthRouter());
+  app.use(manejarErrores);
+  return app;
+};
+
+export const app = crearApp();
