@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import argon2 from 'argon2';
 import { QueryTypes, type Transaction } from 'sequelize';
@@ -6,7 +6,7 @@ import { QueryTypes, type Transaction } from 'sequelize';
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { Dispositivo, IntentoAutenticacion, Sesion, Usuario } from '../models/index.js';
 import type { LoginEntrada } from '../schemas/auth.schema.js';
-import { crearTokens } from './tokens.service.js';
+import { crearTokenAcceso, crearTokens, verificarTokenRenovacion } from './tokens.service.js';
 
 const MAXIMO_INTENTOS = 5;
 const BLOQUEO_MILISEGUNDOS = 15 * 60 * 1000;
@@ -16,7 +16,13 @@ const HASH_FICTICIO =
   '$argon2id$v=19$m=19456,t=2,p=1$9X34RAhsgAukd2d3Gy+t5w$0jHx/WueujJ1m6PxSlR9eA51q8BARDKWTXW9Nc7xD1M';
 
 export type CodigoErrorAuth =
-  'credenciales_invalidas' | 'acceso_bloqueado' | 'otra_sesion_activa' | 'datos_invalidos';
+  | 'credenciales_invalidas'
+  | 'acceso_bloqueado'
+  | 'otra_sesion_activa'
+  | 'datos_invalidos'
+  | 'token_invalido'
+  | 'token_vencido'
+  | 'sesion_revocada';
 
 export class ErrorAuth extends Error {
   constructor(
@@ -43,6 +49,11 @@ interface LoginResultado {
     renovacionExpiraEn: string;
     dispositivoId: string;
   };
+}
+
+interface RenovacionResultado {
+  tokenAcceso: string;
+  accesoExpiraEn: string;
 }
 
 type ResultadoTransaccion =
@@ -270,4 +281,55 @@ export const autenticar = async (entrada: LoginEntrada): Promise<LoginResultado>
   }
 
   return resultado.datos;
+};
+
+const coincideHashToken = (token: string, hashEsperado: string): boolean => {
+  const hashRecibido = createHash('sha256').update(token).digest();
+  const hashGuardado = Buffer.from(hashEsperado, 'hex');
+  return hashGuardado.length === hashRecibido.length && timingSafeEqual(hashRecibido, hashGuardado);
+};
+
+export const renovarSesion = async (tokenRenovacion: string): Promise<RenovacionResultado> => {
+  const verificacion = await verificarTokenRenovacion(tokenRenovacion);
+  if (!verificacion.valido) {
+    throw new ErrorAuth(verificacion.causa === 'vencido' ? 'token_vencido' : 'token_invalido');
+  }
+
+  const { usuarioId, sesionId, dispositivoId } = verificacion.claims;
+  const [usuario, sesion, dispositivo] = await Promise.all([
+    Usuario.findByPk(usuarioId),
+    Sesion.findByPk(sesionId),
+    Dispositivo.findByPk(dispositivoId),
+  ]);
+  const ahora = new Date();
+
+  // RF-02 CA4/RF-05: la identidad y pertenencia se derivan del refresh verificado.
+  if (
+    usuario?.rol !== 'MERCHANT' ||
+    sesion?.usuarioId !== usuarioId ||
+    sesion.dispositivoId !== dispositivoId ||
+    sesion.revocadaEn !== null ||
+    dispositivo?.usuarioId !== usuarioId ||
+    dispositivo.revocadoEn !== null ||
+    !coincideHashToken(tokenRenovacion, sesion.hashTokenRenovacion)
+  ) {
+    throw new ErrorAuth('sesion_revocada');
+  }
+
+  if (sesion.expiraEn.getTime() <= ahora.getTime()) {
+    throw new ErrorAuth('token_vencido');
+  }
+
+  const acceso = await crearTokenAcceso({
+    usuarioId,
+    rol: usuario.rol,
+    sesionId,
+    dispositivoId,
+    ahora,
+  });
+
+  return {
+    tokenAcceso: acceso.tokenAcceso,
+    accesoExpiraEn: acceso.accesoExpiraEn.toISOString(),
+  };
 };

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { SignJWT } from 'jose';
+import { errors, jwtVerify, SignJWT } from 'jose';
+import { z } from 'zod';
 
 import { obtenerConfiguracionAuth } from '../config/entorno.js';
 import type { RolUsuario } from '../models/usuario.model.js';
@@ -18,6 +19,29 @@ interface CrearTokensEntrada {
   ahora: Date;
 }
 
+interface CrearTokenAccesoEntrada {
+  usuarioId: string;
+  rol: RolUsuario;
+  sesionId: string;
+  dispositivoId: string;
+  ahora: Date;
+}
+
+export interface TokenAccesoEmitido {
+  tokenAcceso: string;
+  accesoExpiraEn: Date;
+}
+
+export interface ClaimsTokenRenovacion {
+  usuarioId: string;
+  sesionId: string;
+  dispositivoId: string;
+}
+
+export type ResultadoVerificacionTokenRenovacion =
+  | { valido: true; claims: ClaimsTokenRenovacion }
+  | { valido: false; causa: 'invalido' | 'vencido' };
+
 export interface TokensEmitidos {
   tokenAcceso: string;
   tokenRenovacion: string;
@@ -26,11 +50,26 @@ export interface TokensEmitidos {
   hashTokenRenovacion: string;
 }
 
-export const crearTokens = async (entrada: CrearTokensEntrada): Promise<TokensEmitidos> => {
-  const { secretoAcceso, secretoRenovacion } = obtenerConfiguracionAuth();
+const claimsRenovacionSchema = z
+  .object({
+    sub: z.string().uuid(),
+    sid: z.string().uuid(),
+    did: z.string().uuid(),
+    tipo: z.literal('refresh'),
+    jti: z.string().uuid(),
+    iat: z.number().int().nonnegative(),
+    exp: z.number().int().positive(),
+    iss: z.literal(EMISOR),
+    aud: z.literal(AUDIENCIA),
+  })
+  .strict();
+
+export const crearTokenAcceso = async (
+  entrada: CrearTokenAccesoEntrada,
+): Promise<TokenAccesoEmitido> => {
+  const { secretoAcceso } = obtenerConfiguracionAuth();
   const emitidoEn = Math.floor(entrada.ahora.getTime() / 1000);
   const accesoExpira = emitidoEn + SEGUNDOS_ACCESO;
-  const renovacionExpira = emitidoEn + SEGUNDOS_RENOVACION;
 
   const tokenAcceso = await new SignJWT({
     rol: entrada.rol,
@@ -47,6 +86,46 @@ export const crearTokens = async (entrada: CrearTokensEntrada): Promise<TokensEm
     .setExpirationTime(accesoExpira)
     .sign(secretoAcceso);
 
+  return { tokenAcceso, accesoExpiraEn: new Date(accesoExpira * 1000) };
+};
+
+export const verificarTokenRenovacion = async (
+  token: string,
+): Promise<ResultadoVerificacionTokenRenovacion> => {
+  try {
+    const { secretoRenovacion } = obtenerConfiguracionAuth();
+    const { payload } = await jwtVerify(token, secretoRenovacion, {
+      algorithms: ['HS256'],
+      issuer: EMISOR,
+      audience: AUDIENCIA,
+    });
+    const claims = claimsRenovacionSchema.safeParse(payload);
+    if (!claims.success) {
+      return { valido: false, causa: 'invalido' };
+    }
+
+    return {
+      valido: true,
+      claims: {
+        usuarioId: claims.data.sub,
+        sesionId: claims.data.sid,
+        dispositivoId: claims.data.did,
+      },
+    };
+  } catch (error) {
+    if (error instanceof errors.JWTExpired) {
+      return { valido: false, causa: 'vencido' };
+    }
+    return { valido: false, causa: 'invalido' };
+  }
+};
+
+export const crearTokens = async (entrada: CrearTokensEntrada): Promise<TokensEmitidos> => {
+  const { secretoRenovacion } = obtenerConfiguracionAuth();
+  const emitidoEn = Math.floor(entrada.ahora.getTime() / 1000);
+  const renovacionExpira = emitidoEn + SEGUNDOS_RENOVACION;
+  const acceso = await crearTokenAcceso(entrada);
+
   const tokenRenovacion = await new SignJWT({
     sid: entrada.sesionId,
     did: entrada.dispositivoId,
@@ -62,9 +141,9 @@ export const crearTokens = async (entrada: CrearTokensEntrada): Promise<TokensEm
     .sign(secretoRenovacion);
 
   return {
-    tokenAcceso,
+    tokenAcceso: acceso.tokenAcceso,
     tokenRenovacion,
-    accesoExpiraEn: new Date(accesoExpira * 1000),
+    accesoExpiraEn: acceso.accesoExpiraEn,
     renovacionExpiraEn: new Date(renovacionExpira * 1000),
     hashTokenRenovacion: createHash('sha256').update(tokenRenovacion).digest('hex'),
   };

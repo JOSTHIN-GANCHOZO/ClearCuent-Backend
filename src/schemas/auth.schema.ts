@@ -12,3 +12,12 @@ export const loginSchema = z
   .strict();
 
 export type LoginEntrada = z.infer<typeof loginSchema>;
+
+// RF-02 CA4: la renovación recibe el JWT únicamente mediante Authorization: Bearer.
+export const tokenRenovacionHeaderSchema = z
+  .string()
+  .regex(/^Bearer [^\s]+$/)
+  .transform((autorizacion) => autorizacion.slice('Bearer '.length));
+
+// RF-02 CA4/RN 5.5.4: renovar no admite campos en el cuerpo.
+export const renovacionBodySchema = z.object({}).strict().optional();
