@@ -1,6 +1,6 @@
 # AGENTS.md — backend de ClearCuent
 
-Abrir OpenCode desde el hub `ClearCuent/`. Aplicar las reglas globales de `../AGENTS.md` y los requisitos de `../docs/DERCAS.md`; este archivo **solo** añade reglas específicas del backend. DA-12/AM-43: `backend/` será un repositorio independiente y la documentación/agentes permanecen en el hub. D-03 instaló el entorno base el 18/11/2026; no hay Git ni implementación funcional.
+Abrir OpenCode desde el hub `ClearCuent/`. Aplicar las reglas globales de `../AGENTS.md` y los requisitos de `../docs/DERCAS.md`; este archivo **solo** añade reglas específicas del backend. DA-12/AM-43: `backend/` será un repositorio independiente y la documentación/agentes permanecen en el hub. D-03 instaló el entorno base el 18/11/2026; el 19/11 se integraron en `develop` el esquema del Módulo 1 (PR #1) y el login RF-02 (PR #2). Registro, renovación, recuperación, logout, `/sync` y ADMIN siguen pendientes.
 
 ## Stack y estructura
 
@@ -18,5 +18,5 @@ Abrir OpenCode desde el hub `ClearCuent/`. Aplicar las reglas globales de `../AG
 
 ## Verificación y límites
 
-- Desde `backend/`: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`; `npm run dev`, `npm run build`, `npm start`, `npx sequelize-cli db:migrate` solo cuando corresponda. D-23 usa SWC; lint/typecheck/build/formato y `test:runner` pasan. La suite funcional sigue vacía: no presentar descubrimiento cero como RF probado.
+- Desde `backend/`: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`; `npm run dev`, `npm run build`, `npm start`, `npx sequelize-cli db:migrate` solo cuando corresponda. D-23 usa SWC; lint/typecheck/build/formato y `test:runner` pasan. La suite funcional de login tiene 14 pruebas HTTP (RF-02/RF-07); el resto de RF sigue sin pruebas. No presentar descubrimiento cero como RF probado.
 - Jest/Supertest en `tests/{unit,http}/`; nombrar casos con RF y CA. No editar `../docs/`, `../.opencode/` ni código de mobile como parte de una tarea exclusivamente backend. Las operaciones Git siguen las autorizaciones, revisiones, flujo y límites de la sección **Git** de `../AGENTS.md`; ningún agente despliega aplicaciones ni publica releases.
