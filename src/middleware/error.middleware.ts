@@ -19,6 +19,18 @@ const respuestasAuth = {
     estado: 400,
     mensaje: 'Los datos enviados no son válidos',
   },
+  token_invalido: {
+    estado: 401,
+    mensaje: 'El token no es válido',
+  },
+  token_vencido: {
+    estado: 401,
+    mensaje: 'El token ha vencido',
+  },
+  sesion_revocada: {
+    estado: 401,
+    mensaje: 'La sesión ya no está vigente',
+  },
 } as const;
 
 export const manejarErrores = (
