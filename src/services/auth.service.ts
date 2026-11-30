@@ -1,15 +1,20 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import argon2 from 'argon2';
-import { QueryTypes, type Transaction } from 'sequelize';
+import { QueryTypes, UniqueConstraintError, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { Dispositivo, IntentoAutenticacion, Sesion, Usuario } from '../models/index.js';
 import type { LoginEntrada } from '../schemas/auth.schema.js';
+import type { RegistroEntrada } from '../schemas/registro.schema.js';
 import { crearTokenAcceso, crearTokens, verificarTokenRenovacion } from './tokens.service.js';
 
 const MAXIMO_INTENTOS = 5;
 const BLOQUEO_MILISEGUNDOS = 15 * 60 * 1000;
+// RF-01 CA4/RN 5.5.2: Argon2id con los parámetros del contrato de autenticación.
+const ARGON2_MEMORIA_KIB = 19456;
+const ARGON2_TIEMPO = 2;
+const ARGON2_PARALELISMO = 1;
 
 // RF-02 CA2/RN 5.5.3: verificación real para correos ausentes sin almacenar una clave real.
 const HASH_FICTICIO =
@@ -19,7 +24,10 @@ export type CodigoErrorAuth =
   | 'credenciales_invalidas'
   | 'acceso_bloqueado'
   | 'otra_sesion_activa'
+  | 'dispositivo_en_uso'
   | 'datos_invalidos'
+  | 'correo_ya_registrado'
+  | 'token_expo_en_uso'
   | 'token_invalido'
   | 'token_vencido'
   | 'sesion_revocada';
@@ -122,7 +130,10 @@ const prepararDispositivo = async (
   usuario: Usuario,
   ahora: Date,
   transaction: Transaction,
-): Promise<{ dispositivo?: Dispositivo; error?: 'otra_sesion_activa' | 'datos_invalidos' }> => {
+): Promise<{
+  dispositivo?: Dispositivo;
+  error?: 'otra_sesion_activa' | 'dispositivo_en_uso';
+}> => {
   const activo = await Dispositivo.findOne({
     where: { usuarioId: usuario.id, revocadoEn: null },
     transaction,
@@ -142,7 +153,7 @@ const prepararDispositivo = async (
         });
 
   if (destino && destino.usuarioId !== usuario.id) {
-    return { error: 'datos_invalidos' };
+    return { error: 'dispositivo_en_uso' };
   }
 
   await Sesion.update(
@@ -178,7 +189,8 @@ const prepararDispositivo = async (
 
 export const autenticar = async (entrada: LoginEntrada): Promise<LoginResultado> => {
   const baseDatos = obtenerBaseDatos();
-  const resultado = await baseDatos.transaction(async (transaction) => {
+  try {
+    const resultado = await baseDatos.transaction(async (transaction) => {
     await bloquearCorreo(entrada.correo, transaction);
     // RF-02: el reloj se toma después de serializar para no anteceder a una sesión concurrente.
     const ahora = await obtenerAhoraSerializado(transaction);
@@ -274,13 +286,153 @@ export const autenticar = async (entrada: LoginEntrada): Promise<LoginResultado>
         },
       },
     } satisfies ResultadoTransaccion;
-  });
+    });
 
-  if (resultado.tipo === 'error') {
-    throw new ErrorAuth(resultado.codigo, resultado.reintentarEnSegundos);
+    if (resultado.tipo === 'error') {
+      throw new ErrorAuth(resultado.codigo, resultado.reintentarEnSegundos);
+    }
+
+    return resultado.datos;
+  } catch (error) {
+    if (error instanceof ErrorAuth) throw error;
+    // La comprobación previa no evita una colisión concurrente del UUID.
+    if (restriccionUnica(error) === 'dispositivos_pkey') {
+      throw new ErrorAuth('dispositivo_en_uso');
+    }
+    throw error;
   }
+};
 
-  return resultado.datos;
+const restriccionUnica = (error: unknown): string | undefined => {
+  if (!(error instanceof UniqueConstraintError)) {
+    return undefined;
+  }
+  const original = error.original as Error & { constraint?: string };
+  return typeof original.constraint === 'string' ? original.constraint : undefined;
+};
+
+// RF-01 CA1–CA4/RN 5.5.5: registro público, siempre MERCHANT; CA5 queda fuera de esta entrega.
+export const registrar = async (entrada: RegistroEntrada): Promise<LoginResultado> => {
+  const baseDatos = obtenerBaseDatos();
+  try {
+    return await baseDatos.transaction(async (transaction) => {
+      // Un único reloj del servidor para las tres marcas de aceptación (contrato Incremento A).
+      const ahora = await obtenerAhoraSerializado(transaction);
+
+      const correoExistente = await Usuario.findOne({
+        where: { correo: entrada.correo },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (correoExistente) {
+        throw new ErrorAuth('correo_ya_registrado');
+      }
+
+      // Enmienda A1: no se toca un dispositivo ajeno que ya usa este token.
+      if (entrada.tokenExpo) {
+        const tokenEnUso = await Dispositivo.findOne({
+          where: { tokenExpo: entrada.tokenExpo },
+          transaction,
+        });
+        if (tokenEnUso) {
+          throw new ErrorAuth('token_expo_en_uso');
+        }
+      }
+
+      const hashContrasena = await argon2.hash(entrada.contrasena, {
+        type: argon2.argon2id,
+        memoryCost: ARGON2_MEMORIA_KIB,
+        timeCost: ARGON2_TIEMPO,
+        parallelism: ARGON2_PARALELISMO,
+      });
+
+      const usuarioId = randomUUID();
+      const sesionId = randomUUID();
+
+      await Usuario.create(
+        {
+          id: usuarioId,
+          nombre: entrada.nombre,
+          negocio: entrada.negocio,
+          correo: entrada.correo,
+          hashContrasena,
+          rol: 'MERCHANT',
+          zonaHoraria: entrada.zonaHoraria,
+          politicaAceptadaEn: ahora,
+          terminosAceptadosEn: ahora,
+          mayoriaEdadDeclaradaEn: ahora,
+        },
+        { transaction },
+      );
+
+      await Dispositivo.create(
+        {
+          id: entrada.dispositivoId,
+          usuarioId,
+          tokenExpo: entrada.tokenExpo ?? null,
+          revocadoEn: null,
+        },
+        { transaction },
+      );
+
+      const tokens = await crearTokens({
+        usuarioId,
+        rol: 'MERCHANT',
+        sesionId,
+        dispositivoId: entrada.dispositivoId,
+        ahora,
+      });
+
+      await Sesion.create(
+        {
+          id: sesionId,
+          usuarioId,
+          dispositivoId: entrada.dispositivoId,
+          hashTokenRenovacion: tokens.hashTokenRenovacion,
+          expiraEn: tokens.renovacionExpiraEn,
+          revocadaEn: null,
+        },
+        { transaction },
+      );
+
+      return {
+        usuario: {
+          id: usuarioId,
+          nombre: entrada.nombre,
+          negocio: entrada.negocio,
+          correo: entrada.correo,
+          rol: 'MERCHANT',
+          zonaHoraria: entrada.zonaHoraria,
+        },
+        sesion: {
+          tokenAcceso: tokens.tokenAcceso,
+          tokenRenovacion: tokens.tokenRenovacion,
+          accesoExpiraEn: tokens.accesoExpiraEn.toISOString(),
+          renovacionExpiraEn: tokens.renovacionExpiraEn.toISOString(),
+          dispositivoId: entrada.dispositivoId,
+        },
+      };
+    });
+  } catch (error) {
+    if (error instanceof ErrorAuth) {
+      throw error;
+    }
+    const restriccion = restriccionUnica(error);
+    if (restriccion === 'usuarios_correo_unique') {
+      throw new ErrorAuth('correo_ya_registrado');
+    }
+    if (restriccion === 'dispositivos_token_expo_unique') {
+      throw new ErrorAuth('token_expo_en_uso');
+    }
+    // Mejora multicuenta aprobada: el UUID ya vinculado no revela datos de su propietario.
+    if (restriccion === 'dispositivos_pkey') {
+      throw new ErrorAuth('dispositivo_en_uso');
+    }
+    if (restriccion) {
+      throw new ErrorAuth('datos_invalidos');
+    }
+    throw error;
+  }
 };
 
 const coincideHashToken = (token: string, hashEsperado: string): boolean => {

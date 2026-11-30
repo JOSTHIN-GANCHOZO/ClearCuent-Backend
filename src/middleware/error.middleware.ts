@@ -15,9 +15,21 @@ const respuestasAuth = {
     estado: 409,
     mensaje: 'Existe una sesión activa en otro dispositivo',
   },
+  dispositivo_en_uso: {
+    estado: 409,
+    mensaje: 'El dispositivo ya está asociado a otra cuenta',
+  },
   datos_invalidos: {
     estado: 400,
     mensaje: 'Los datos enviados no son válidos',
+  },
+  correo_ya_registrado: {
+    estado: 409,
+    mensaje: 'El correo ya está registrado',
+  },
+  token_expo_en_uso: {
+    estado: 409,
+    mensaje: 'El token del dispositivo ya está en uso',
   },
   token_invalido: {
     estado: 401,
