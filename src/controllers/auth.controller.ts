@@ -1,18 +1,42 @@
 import type { NextFunction, Request, Response } from 'express';
+import type { ZodError } from 'zod';
 
 import {
   loginSchema,
   renovacionBodySchema,
   tokenRenovacionHeaderSchema,
 } from '../schemas/auth.schema.js';
-import { autenticar, ErrorAuth, renovarSesion } from '../services/auth.service.js';
+import { registroSchema } from '../schemas/registro.schema.js';
+import { autenticar, ErrorAuth, registrar, renovarSesion } from '../services/auth.service.js';
 
-const detallesValidacion = (issues: ReturnType<typeof loginSchema.safeParse>['error']) =>
-  issues?.issues.map((issue) => ({
+const detallesValidacion = (error?: ZodError) =>
+  error?.issues.map((issue) => ({
     campo: issue.path.join('.'),
     codigo: issue.code,
     mensaje: issue.message,
   })) ?? [];
+
+// RF-01 CA1/RN 5.5.4: el controlador valida y delega la transacción al servicio.
+export const registro = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const validacion = registroSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    const datos = await registrar(validacion.data);
+    res.status(201).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   const validacion = loginSchema.safeParse(req.body);

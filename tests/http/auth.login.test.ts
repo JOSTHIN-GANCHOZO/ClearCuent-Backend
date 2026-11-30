@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { jest } from '@jest/globals';
 import argon2 from 'argon2';
 import { jwtVerify } from 'jose';
-import { Op } from 'sequelize';
+import { Op, UniqueConstraintError } from 'sequelize';
 import request from 'supertest';
 
 import { crearApp } from '../../src/app.js';
@@ -411,6 +411,46 @@ describe('POST /api/v1/auth/login — RF-02', () => {
     expect([primera.status, segunda.status]).toEqual([200, 200]);
     expect(await Sesion.count({ where: { usuarioId: usuario.id, revocadaEn: null } })).toBe(1);
     expect(await Dispositivo.count({ where: { usuarioId: usuario.id, revocadoEn: null } })).toBe(1);
+  });
+
+  test('RF-02 CA2: una colisión concurrente de PK responde 409 sin filtrar datos', async () => {
+    const usuario = await crearUsuario();
+    const dispositivoId = randomUUID();
+    const original = Object.assign(new Error('colision sintetica'), {
+      constraint: 'dispositivos_pkey',
+      sql: 'INSERT sintetico',
+    });
+    const colision = new UniqueConstraintError({
+      errors: [],
+      message: 'colision sintetica',
+      parent: original,
+    });
+    const crearDispositivo = jest.spyOn(Dispositivo, 'create').mockRejectedValueOnce(colision);
+
+    try {
+      const respuesta = await request(crearApp()).post('/api/v1/auth/login').send({
+        correo: usuario.correo,
+        contrasena: CONTRASENA,
+        dispositivoId,
+        tokenExpo: null,
+      });
+
+      expect(respuesta.status).toBe(409);
+      expect(cuerpoError(respuesta.body as unknown).error).toEqual({
+        codigo: 'dispositivo_en_uso',
+        mensaje: 'El dispositivo ya está asociado a otra cuenta',
+        detalles: [],
+      });
+      expect(respuesta.body).not.toHaveProperty('datos');
+      expect(respuesta.text).not.toContain(usuario.correo);
+      expect(respuesta.text).not.toContain(usuario.nombre);
+      expect(respuesta.text).not.toContain(usuario.negocio);
+      expect(respuesta.text).not.toContain(dispositivoId);
+      expect(await Sesion.count({ where: { usuarioId: usuario.id } })).toBe(0);
+      expect(await Dispositivo.count({ where: { usuarioId: usuario.id } })).toBe(0);
+    } finally {
+      crearDispositivo.mockRestore();
+    }
   });
 
   test('RF-02/RNF-17: una cuenta ADMIN recibe el mismo error genérico del login móvil', async () => {
