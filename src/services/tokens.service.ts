@@ -38,6 +38,14 @@ export interface ClaimsTokenRenovacion {
   dispositivoId: string;
 }
 
+export interface ClaimsTokenAcceso extends ClaimsTokenRenovacion {
+  rol: RolUsuario;
+}
+
+export type ResultadoVerificacionTokenAcceso =
+  | { valido: true; claims: ClaimsTokenAcceso }
+  | { valido: false; causa: 'invalido' | 'vencido' };
+
 export type ResultadoVerificacionTokenRenovacion =
   | { valido: true; claims: ClaimsTokenRenovacion }
   | { valido: false; causa: 'invalido' | 'vencido' };
@@ -56,6 +64,21 @@ const claimsRenovacionSchema = z
     sid: z.string().uuid(),
     did: z.string().uuid(),
     tipo: z.literal('refresh'),
+    jti: z.string().uuid(),
+    iat: z.number().int().nonnegative(),
+    exp: z.number().int().positive(),
+    iss: z.literal(EMISOR),
+    aud: z.literal(AUDIENCIA),
+  })
+  .strict();
+
+const claimsAccesoSchema = z
+  .object({
+    sub: z.string().uuid(),
+    rol: z.enum(['MERCHANT', 'ADMIN']),
+    sid: z.string().uuid(),
+    did: z.string().uuid(),
+    tipo: z.literal('access'),
     jti: z.string().uuid(),
     iat: z.number().int().nonnegative(),
     exp: z.number().int().positive(),
@@ -87,6 +110,38 @@ export const crearTokenAcceso = async (
     .sign(secretoAcceso);
 
   return { tokenAcceso, accesoExpiraEn: new Date(accesoExpira * 1000) };
+};
+
+export const verificarTokenAcceso = async (
+  token: string,
+): Promise<ResultadoVerificacionTokenAcceso> => {
+  try {
+    const { secretoAcceso } = obtenerConfiguracionAuth();
+    const { payload } = await jwtVerify(token, secretoAcceso, {
+      algorithms: ['HS256'],
+      issuer: EMISOR,
+      audience: AUDIENCIA,
+    });
+    const claims = claimsAccesoSchema.safeParse(payload);
+    if (!claims.success) {
+      return { valido: false, causa: 'invalido' };
+    }
+
+    return {
+      valido: true,
+      claims: {
+        usuarioId: claims.data.sub,
+        rol: claims.data.rol,
+        sesionId: claims.data.sid,
+        dispositivoId: claims.data.did,
+      },
+    };
+  } catch (error) {
+    if (error instanceof errors.JWTExpired) {
+      return { valido: false, causa: 'vencido' };
+    }
+    return { valido: false, causa: 'invalido' };
+  }
 };
 
 export const verificarTokenRenovacion = async (

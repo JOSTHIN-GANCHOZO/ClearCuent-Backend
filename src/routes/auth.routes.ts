@@ -1,6 +1,7 @@
 import { Router } from 'express';
 
-import { login, renovar, registro } from '../controllers/auth.controller.js';
+import { login, reautenticarPerfil, renovar, registro } from '../controllers/auth.controller.js';
+import { autenticarTokenAcceso, exigirRol } from '../middleware/auth.middleware.js';
 import {
   crearLimiteAuth,
   crearLimiteLogin,
@@ -13,6 +14,14 @@ export const crearAuthRouter = (): Router => {
   // RF-01: registro público con límite específico de 5 solicitudes por hora y IP.
   router.post('/registro', crearLimiteRegistro(), registro);
   router.post('/login', crearLimiteLogin(), login);
+  // Enmienda A3/RF-04: reautenticación no destructiva, solo para una sesión MERCHANT vigente.
+  router.post(
+    '/reauth-perfil',
+    crearLimiteLogin(),
+    autenticarTokenAcceso,
+    exigirRol('MERCHANT'),
+    reautenticarPerfil,
+  );
   // RF-02 CA4: la ruta hereda el límite /auth de 30 solicitudes cada 15 minutos.
   router.post('/renovar', renovar);
   return router;

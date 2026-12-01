@@ -5,9 +5,14 @@ import { QueryTypes, UniqueConstraintError, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { Dispositivo, IntentoAutenticacion, Sesion, Usuario } from '../models/index.js';
-import type { LoginEntrada } from '../schemas/auth.schema.js';
+import type { LoginEntrada, ReautenticacionPerfilEntrada } from '../schemas/auth.schema.js';
 import type { RegistroEntrada } from '../schemas/registro.schema.js';
-import { crearTokenAcceso, crearTokens, verificarTokenRenovacion } from './tokens.service.js';
+import {
+  crearTokenAcceso,
+  crearTokens,
+  verificarTokenRenovacion,
+  type ClaimsTokenAcceso,
+} from './tokens.service.js';
 
 const MAXIMO_INTENTOS = 5;
 const BLOQUEO_MILISEGUNDOS = 15 * 60 * 1000;
@@ -23,6 +28,7 @@ const HASH_FICTICIO =
 export type CodigoErrorAuth =
   | 'credenciales_invalidas'
   | 'acceso_bloqueado'
+  | 'acceso_denegado'
   | 'otra_sesion_activa'
   | 'dispositivo_en_uso'
   | 'datos_invalidos'
@@ -62,6 +68,10 @@ interface LoginResultado {
 interface RenovacionResultado {
   tokenAcceso: string;
   accesoExpiraEn: string;
+}
+
+interface PerfilSesionResultado {
+  usuario: LoginResultado['usuario'];
 }
 
 type ResultadoTransaccion =
@@ -301,6 +311,94 @@ export const autenticar = async (entrada: LoginEntrada): Promise<LoginResultado>
     }
     throw error;
   }
+};
+
+export const reautenticarPerfil = async (
+  identidad: ClaimsTokenAcceso,
+  entrada: ReautenticacionPerfilEntrada,
+): Promise<PerfilSesionResultado> => {
+  const resultado = await obtenerBaseDatos().transaction(async (transaction) => {
+    const usuarioInicial = await Usuario.findByPk(identidad.usuarioId, { transaction });
+    if (!usuarioInicial) {
+      return { tipo: 'error', codigo: 'sesion_revocada' } satisfies ResultadoTransaccion;
+    }
+
+    await bloquearCorreo(usuarioInicial.correo, transaction);
+    const ahora = await obtenerAhoraSerializado(transaction);
+    const [usuario, sesion, dispositivo, intento] = await Promise.all([
+      Usuario.findByPk(identidad.usuarioId, { transaction, lock: transaction.LOCK.UPDATE }),
+      Sesion.findByPk(identidad.sesionId, { transaction, lock: transaction.LOCK.UPDATE }),
+      Dispositivo.findByPk(identidad.dispositivoId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      }),
+      IntentoAutenticacion.findOne({
+        where: { correo: usuarioInicial.correo },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      }),
+    ]);
+
+    // Enmienda A3/RNF-17: access, usuario, sesión y dispositivo deben conservar la misma identidad activa.
+    if (
+      usuario?.rol !== 'MERCHANT' ||
+      identidad.rol !== 'MERCHANT' ||
+      usuario.correo !== usuarioInicial.correo ||
+      sesion?.usuarioId !== identidad.usuarioId ||
+      sesion.dispositivoId !== identidad.dispositivoId ||
+      sesion.revocadaEn !== null ||
+      sesion.expiraEn.getTime() <= ahora.getTime() ||
+      dispositivo?.usuarioId !== identidad.usuarioId ||
+      dispositivo.revocadoEn !== null
+    ) {
+      return { tipo: 'error', codigo: 'sesion_revocada' } satisfies ResultadoTransaccion;
+    }
+
+    if (intento?.bloqueadoHasta && intento.bloqueadoHasta.getTime() > ahora.getTime()) {
+      return {
+        tipo: 'error',
+        codigo: 'acceso_bloqueado',
+        reintentarEnSegundos: Math.max(
+          1,
+          Math.ceil((intento.bloqueadoHasta.getTime() - ahora.getTime()) / 1000),
+        ),
+      } satisfies ResultadoTransaccion;
+    }
+
+    if (intento?.bloqueadoHasta) {
+      await intento.update(
+        { intentosFallidos: 0, bloqueadoHasta: null, ultimoIntentoEn: ahora },
+        { transaction },
+      );
+    }
+
+    const contrasenaValida = await argon2.verify(usuario.hashContrasena, entrada.contrasena);
+    if (!contrasenaValida) {
+      // RF-02 CA3/Enmienda A3: comparte el conteo atómico por correo del login.
+      return registrarFallo(usuario.correo, intento, ahora, transaction);
+    }
+
+    await IntentoAutenticacion.destroy({ where: { correo: usuario.correo }, transaction });
+
+    return {
+      tipo: 'exito',
+      datos: {
+        usuario: {
+          id: usuario.id,
+          nombre: usuario.nombre,
+          negocio: usuario.negocio,
+          correo: usuario.correo,
+          rol: 'MERCHANT',
+          zonaHoraria: usuario.zonaHoraria,
+        },
+      },
+    } satisfies { tipo: 'exito'; datos: PerfilSesionResultado };
+  });
+
+  if (resultado.tipo === 'error') {
+    throw new ErrorAuth(resultado.codigo, resultado.reintentarEnSegundos);
+  }
+  return resultado.datos;
 };
 
 const restriccionUnica = (error: unknown): string | undefined => {
