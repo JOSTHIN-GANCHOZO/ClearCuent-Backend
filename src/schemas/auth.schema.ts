@@ -13,6 +13,15 @@ export const loginSchema = z
 
 export type LoginEntrada = z.infer<typeof loginSchema>;
 
+// Enmienda A3/RF-04: la identidad se obtiene del access vigente, nunca del cuerpo.
+export const reautenticacionPerfilSchema = z
+  .object({
+    contrasena: z.string().min(10).max(128),
+  })
+  .strict();
+
+export type ReautenticacionPerfilEntrada = z.infer<typeof reautenticacionPerfilSchema>;
+
 // RF-02 CA4: la renovación recibe el JWT únicamente mediante Authorization: Bearer.
 export const tokenRenovacionHeaderSchema = z
   .string()

@@ -1,13 +1,21 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { ZodError } from 'zod';
 
+import { obtenerIdentidadAcceso } from '../middleware/auth.middleware.js';
 import {
   loginSchema,
+  reautenticacionPerfilSchema,
   renovacionBodySchema,
   tokenRenovacionHeaderSchema,
 } from '../schemas/auth.schema.js';
 import { registroSchema } from '../schemas/registro.schema.js';
-import { autenticar, ErrorAuth, registrar, renovarSesion } from '../services/auth.service.js';
+import {
+  autenticar,
+  ErrorAuth,
+  reautenticarPerfil as reautenticarPerfilServicio,
+  registrar,
+  renovarSesion,
+} from '../services/auth.service.js';
 
 const detallesValidacion = (error?: ZodError) =>
   error?.issues.map((issue) => ({
@@ -53,6 +61,31 @@ export const login = async (req: Request, res: Response, next: NextFunction): Pr
 
   try {
     const datos = await autenticar(validacion.data);
+    res.status(200).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const reautenticarPerfil = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = reautenticacionPerfilSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    const datos = await reautenticarPerfilServicio(obtenerIdentidadAcceso(res), validacion.data);
     res.status(200).json({ datos });
   } catch (error) {
     next(error);

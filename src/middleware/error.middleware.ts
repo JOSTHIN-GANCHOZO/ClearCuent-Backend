@@ -15,6 +15,10 @@ const respuestasAuth = {
     estado: 409,
     mensaje: 'Existe una sesión activa en otro dispositivo',
   },
+  acceso_denegado: {
+    estado: 403,
+    mensaje: 'No tienes permiso para realizar esta acción',
+  },
   dispositivo_en_uso: {
     estado: 409,
     mensaje: 'El dispositivo ya está asociado a otra cuenta',
