@@ -401,6 +401,57 @@ export const reautenticarPerfil = async (
   return resultado.datos;
 };
 
+// RF-04 CA1: revoca el sid de forma idempotente; el refresh queda invalidado por la sesión.
+export const cerrarSesion = async (identidad: ClaimsTokenAcceso): Promise<void> => {
+  const resultado = await obtenerBaseDatos().transaction(async (transaction) => {
+    const [usuario, sesion] = await Promise.all([
+      Usuario.findByPk(identidad.usuarioId, { transaction }),
+      Sesion.findByPk(identidad.sesionId, { transaction, lock: transaction.LOCK.UPDATE }),
+    ]);
+
+    if (
+      usuario?.rol !== 'MERCHANT' ||
+      identidad.rol !== 'MERCHANT' ||
+      sesion?.usuarioId !== identidad.usuarioId ||
+      sesion.dispositivoId !== identidad.dispositivoId
+    ) {
+      return { tipo: 'error', codigo: 'sesion_revocada' } as const;
+    }
+
+    if (sesion.revocadaEn === null) {
+      const ahora = await obtenerAhoraSerializado(transaction);
+      await sesion.update({ revocadaEn: ahora }, { transaction });
+    }
+
+    return { tipo: 'exito' } as const;
+  });
+
+  if (resultado.tipo === 'error') {
+    throw new ErrorAuth(resultado.codigo);
+  }
+};
+
+// RF-04 CA1/RF-05: un access firmado no autoriza si su sid o dispositivo ya fue revocado.
+export const validarSesionAccesoActiva = async (identidad: ClaimsTokenAcceso): Promise<void> => {
+  const [usuario, sesion, dispositivo] = await Promise.all([
+    Usuario.findByPk(identidad.usuarioId),
+    Sesion.findByPk(identidad.sesionId),
+    Dispositivo.findByPk(identidad.dispositivoId),
+  ]);
+  const ahora = new Date();
+  if (
+    usuario?.rol !== identidad.rol ||
+    sesion?.usuarioId !== identidad.usuarioId ||
+    sesion.dispositivoId !== identidad.dispositivoId ||
+    sesion.revocadaEn !== null ||
+    sesion.expiraEn.getTime() <= ahora.getTime() ||
+    dispositivo?.usuarioId !== identidad.usuarioId ||
+    dispositivo.revocadoEn !== null
+  ) {
+    throw new ErrorAuth('sesion_revocada');
+  }
+};
+
 const restriccionUnica = (error: unknown): string | undefined => {
   if (!(error instanceof UniqueConstraintError)) {
     return undefined;
@@ -546,40 +597,46 @@ export const renovarSesion = async (tokenRenovacion: string): Promise<Renovacion
   }
 
   const { usuarioId, sesionId, dispositivoId } = verificacion.claims;
-  const [usuario, sesion, dispositivo] = await Promise.all([
-    Usuario.findByPk(usuarioId),
-    Sesion.findByPk(sesionId),
-    Dispositivo.findByPk(dispositivoId),
-  ]);
-  const ahora = new Date();
+  return obtenerBaseDatos().transaction(async (transaction) => {
+    // RF-04 CA1: el mismo bloqueo serializa renovación y logout sobre el sid.
+    const sesion = await Sesion.findByPk(sesionId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    const [usuario, dispositivo] = await Promise.all([
+      Usuario.findByPk(usuarioId, { transaction }),
+      Dispositivo.findByPk(dispositivoId, { transaction }),
+    ]);
+    const ahora = await obtenerAhoraSerializado(transaction);
 
-  // RF-02 CA4/RF-05: la identidad y pertenencia se derivan del refresh verificado.
-  if (
-    usuario?.rol !== 'MERCHANT' ||
-    sesion?.usuarioId !== usuarioId ||
-    sesion.dispositivoId !== dispositivoId ||
-    sesion.revocadaEn !== null ||
-    dispositivo?.usuarioId !== usuarioId ||
-    dispositivo.revocadoEn !== null ||
-    !coincideHashToken(tokenRenovacion, sesion.hashTokenRenovacion)
-  ) {
-    throw new ErrorAuth('sesion_revocada');
-  }
+    // RF-02 CA4/RF-05: la identidad y pertenencia se derivan del refresh verificado.
+    if (
+      usuario?.rol !== 'MERCHANT' ||
+      sesion?.usuarioId !== usuarioId ||
+      sesion.dispositivoId !== dispositivoId ||
+      sesion.revocadaEn !== null ||
+      dispositivo?.usuarioId !== usuarioId ||
+      dispositivo.revocadoEn !== null ||
+      !coincideHashToken(tokenRenovacion, sesion.hashTokenRenovacion)
+    ) {
+      throw new ErrorAuth('sesion_revocada');
+    }
 
-  if (sesion.expiraEn.getTime() <= ahora.getTime()) {
-    throw new ErrorAuth('token_vencido');
-  }
+    if (sesion.expiraEn.getTime() <= ahora.getTime()) {
+      throw new ErrorAuth('token_vencido');
+    }
 
-  const acceso = await crearTokenAcceso({
-    usuarioId,
-    rol: usuario.rol,
-    sesionId,
-    dispositivoId,
-    ahora,
+    const acceso = await crearTokenAcceso({
+      usuarioId,
+      rol: usuario.rol,
+      sesionId,
+      dispositivoId,
+      ahora,
+    });
+
+    return {
+      tokenAcceso: acceso.tokenAcceso,
+      accesoExpiraEn: acceso.accesoExpiraEn.toISOString(),
+    };
   });
-
-  return {
-    tokenAcceso: acceso.tokenAcceso,
-    accesoExpiraEn: acceso.accesoExpiraEn.toISOString(),
-  };
 };

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { errors, jwtVerify, SignJWT } from 'jose';
+import { compactVerify, errors, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 
 import { obtenerConfiguracionAuth } from '../config/entorno.js';
@@ -140,6 +140,39 @@ export const verificarTokenAcceso = async (
     if (error instanceof errors.JWTExpired) {
       return { valido: false, causa: 'vencido' };
     }
+    return { valido: false, causa: 'invalido' };
+  }
+};
+
+// RF-04 CA1: logout verifica firma y claims, pero admite un access expirado para reintentos.
+export const verificarTokenAccesoLogout = async (
+  token: string,
+): Promise<ResultadoVerificacionTokenAcceso> => {
+  try {
+    const { secretoAcceso } = obtenerConfiguracionAuth();
+    const { payload, protectedHeader } = await compactVerify(token, secretoAcceso, {
+      algorithms: ['HS256'],
+    });
+    if (protectedHeader.typ !== 'JWT') {
+      return { valido: false, causa: 'invalido' };
+    }
+
+    const datos = JSON.parse(new TextDecoder().decode(payload)) as unknown;
+    const claims = claimsAccesoSchema.safeParse(datos);
+    if (!claims.success) {
+      return { valido: false, causa: 'invalido' };
+    }
+
+    return {
+      valido: true,
+      claims: {
+        usuarioId: claims.data.sub,
+        rol: claims.data.rol,
+        sesionId: claims.data.sid,
+        dispositivoId: claims.data.did,
+      },
+    };
+  } catch {
     return { valido: false, causa: 'invalido' };
   }
 };
