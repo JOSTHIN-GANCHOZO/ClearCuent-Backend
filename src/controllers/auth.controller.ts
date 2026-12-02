@@ -11,6 +11,7 @@ import {
 import { registroSchema } from '../schemas/registro.schema.js';
 import {
   autenticar,
+  cerrarSesion as cerrarSesionServicio,
   ErrorAuth,
   reautenticarPerfil as reautenticarPerfilServicio,
   registrar,
@@ -87,6 +88,31 @@ export const reautenticarPerfil = async (
   try {
     const datos = await reautenticarPerfilServicio(obtenerIdentidadAcceso(res), validacion.data);
     res.status(200).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const cerrarSesion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const cuerpo = renovacionBodySchema.safeParse(req.body);
+  if (!cuerpo.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(cuerpo.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    await cerrarSesionServicio(obtenerIdentidadAcceso(res));
+    res.status(204).send();
   } catch (error) {
     next(error);
   }

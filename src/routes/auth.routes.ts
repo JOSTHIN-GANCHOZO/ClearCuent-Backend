@@ -1,7 +1,18 @@
 import { Router } from 'express';
 
-import { login, reautenticarPerfil, renovar, registro } from '../controllers/auth.controller.js';
-import { autenticarTokenAcceso, exigirRol } from '../middleware/auth.middleware.js';
+import {
+  cerrarSesion,
+  login,
+  reautenticarPerfil,
+  renovar,
+  registro,
+} from '../controllers/auth.controller.js';
+import {
+  autenticarTokenAcceso,
+  autenticarTokenAccesoLogout,
+  exigirRol,
+  exigirSesionAccesoActiva,
+} from '../middleware/auth.middleware.js';
 import {
   crearLimiteAuth,
   crearLimiteLogin,
@@ -20,7 +31,15 @@ export const crearAuthRouter = (): Router => {
     crearLimiteLogin(),
     autenticarTokenAcceso,
     exigirRol('MERCHANT'),
+    exigirSesionAccesoActiva,
     reautenticarPerfil,
+  );
+  // RF-04 CA1: logout idempotente; es la única ruta que admite access expirado válido.
+  router.post(
+    '/logout',
+    autenticarTokenAccesoLogout,
+    exigirRol('MERCHANT'),
+    cerrarSesion,
   );
   // RF-02 CA4: la ruta hereda el límite /auth de 30 solicitudes cada 15 minutos.
   router.post('/renovar', renovar);
