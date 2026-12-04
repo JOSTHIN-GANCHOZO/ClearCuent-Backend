@@ -10,6 +10,11 @@ import {
 } from '../schemas/auth.schema.js';
 import { registroSchema } from '../schemas/registro.schema.js';
 import {
+  confirmacionRecuperacionSchema,
+  restablecimientoContrasenaSchema,
+  solicitudRecuperacionSchema,
+} from '../schemas/recuperacionContrasena.schema.js';
+import {
   confirmacionVerificacionSchema,
   solicitudVerificacionSchema,
 } from '../schemas/verificacionCorreo.schema.js';
@@ -25,6 +30,11 @@ import {
   confirmarVerificacionCorreo,
   solicitarVerificacionCorreo,
 } from '../services/verificacionCorreo.service.js';
+import {
+  confirmarRecuperacionContrasena,
+  restablecerContrasena as restablecerContrasenaServicio,
+  solicitarRecuperacionContrasena,
+} from '../services/recuperacionContrasena.service.js';
 
 const detallesValidacion = (error?: ZodError) =>
   error?.issues.map((issue) => ({
@@ -101,6 +111,86 @@ export const confirmarVerificacion = async (
   try {
     const datos = await confirmarVerificacionCorreo(validacion.data);
     res.status(200).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// RF-03 CA1/RNF-04: la respuesta válida es idéntica para inexistente, ADMIN y fallo SMTP.
+export const solicitarRecuperacion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = solicitudRecuperacionSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    await solicitarRecuperacionContrasena(validacion.data);
+    res.status(202).json({
+      datos: { mensaje: 'Si el correo está registrado, recibirás un código.' },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// RF-03 CA2-CA4/RNF-04: valida el código y entrega un comprobante opaco de un solo uso.
+export const confirmarRecuperacion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = confirmacionRecuperacionSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    const datos = await confirmarRecuperacionContrasena(validacion.data);
+    res.status(200).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// RF-03 CA2-CA4: no inicia sesión ni devuelve tokens después del cambio.
+export const restablecerContrasena = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = restablecimientoContrasenaSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    await restablecerContrasenaServicio(validacion.data);
+    res.status(204).send();
   } catch (error) {
     next(error);
   }

@@ -38,3 +38,15 @@ export const enviarCodigoVerificacion = async (correo: string, codigo: string): 
     html: `<p>Tu código de verificación es <strong>${codigo}</strong>.</p><p>Vence en 15 minutos. Si no solicitaste este código, ignora este mensaje.</p>`,
   });
 };
+
+// RF-03 CA1: reutiliza el transporte, pero mantiene separado el propósito del mensaje.
+export const enviarCodigoRecuperacion = async (correo: string, codigo: string): Promise<void> => {
+  const { cliente, remitente } = obtenerTransporte();
+  await cliente.sendMail({
+    from: remitente,
+    to: correo,
+    subject: 'Recupera tu contraseña de ClearCuent',
+    text: `Tu código de recuperación es ${codigo}. Vence en 15 minutos. Si no solicitaste este código, ignora este mensaje.`,
+    html: `<p>Tu código de recuperación es <strong>${codigo}</strong>.</p><p>Vence en 15 minutos. Si no solicitaste este código, ignora este mensaje.</p>`,
+  });
+};
