@@ -4,8 +4,12 @@ export interface CodigoRecuperacionAtributos {
   id: string;
   usuarioId: string;
   hashCodigo: string;
+  intentosFallidos: number;
   expiraEn: Date;
   usadoEn: Date | null;
+  hashComprobante: string | null;
+  expiraComprobanteEn: Date | null;
+  comprobanteUsadoEn: Date | null;
   invalidadoEn: Date | null;
   creadoEn: Date;
   actualizadoEn: Date;
@@ -13,7 +17,14 @@ export interface CodigoRecuperacionAtributos {
 
 export type CodigoRecuperacionCreacion = Optional<
   CodigoRecuperacionAtributos,
-  'usadoEn' | 'invalidadoEn' | 'creadoEn' | 'actualizadoEn'
+  | 'intentosFallidos'
+  | 'usadoEn'
+  | 'hashComprobante'
+  | 'expiraComprobanteEn'
+  | 'comprobanteUsadoEn'
+  | 'invalidadoEn'
+  | 'creadoEn'
+  | 'actualizadoEn'
 >;
 
 export class CodigoRecuperacion extends Model<
@@ -23,8 +34,12 @@ export class CodigoRecuperacion extends Model<
   declare id: string;
   declare usuarioId: string;
   declare hashCodigo: string;
+  declare intentosFallidos: number;
   declare expiraEn: Date;
   declare usadoEn: Date | null;
+  declare hashComprobante: string | null;
+  declare expiraComprobanteEn: Date | null;
+  declare comprobanteUsadoEn: Date | null;
   declare invalidadoEn: Date | null;
   declare creadoEn: Date;
   declare actualizadoEn: Date;
@@ -41,8 +56,32 @@ export const inicializarCodigoRecuperacion = (sequelize: Sequelize): typeof Codi
         unique: true,
         field: 'hash_codigo',
       },
+      // RF-03 CA4: el quinto intento fallido deja el código inutilizable.
+      intentosFallidos: {
+        type: DataTypes.SMALLINT,
+        allowNull: false,
+        defaultValue: 0,
+        field: 'intentos_fallidos',
+      },
       expiraEn: { type: DataTypes.DATE, allowNull: false, field: 'expira_en' },
       usadoEn: { type: DataTypes.DATE, allowNull: true, field: 'usado_en' },
+      // RF-03 CA2: el comprobante legible nunca se persiste.
+      hashComprobante: {
+        type: DataTypes.TEXT,
+        allowNull: true,
+        unique: true,
+        field: 'hash_comprobante',
+      },
+      expiraComprobanteEn: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        field: 'expira_comprobante_en',
+      },
+      comprobanteUsadoEn: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        field: 'comprobante_usado_en',
+      },
       invalidadoEn: { type: DataTypes.DATE, allowNull: true, field: 'invalidado_en' },
       creadoEn: {
         type: DataTypes.DATE,

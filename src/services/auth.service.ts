@@ -42,6 +42,7 @@ export type CodigoErrorAuth =
   | 'datos_invalidos'
   | 'correo_ya_registrado'
   | 'codigo_invalido_o_vencido'
+  | 'comprobante_invalido_o_vencido'
   | 'servicio_no_disponible'
   | 'token_expo_en_uso'
   | 'token_invalido'

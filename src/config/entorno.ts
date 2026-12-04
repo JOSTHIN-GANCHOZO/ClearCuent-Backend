@@ -16,6 +16,11 @@ const esquemaVerificacionCorreo = z.object({
   VERIFICACION_CORREO_SECRET: z.string().min(1),
 });
 
+// RF-03/RNF-04: recuperación usa un secreto exclusivo, separado de registro y JWT.
+const esquemaRecuperacion = z.object({
+  RECOVERY_CODE_SECRET: z.string().min(1),
+});
+
 const esquemaCorreo = z.object({
   SMTP_HOST: z.string().trim().min(1),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535),
@@ -58,6 +63,18 @@ export const obtenerSecretoVerificacionCorreo = (): Uint8Array => {
     throw new Error('VERIFICACION_CORREO_SECRET debe ser diferente de los secretos JWT');
   }
   return validarSecreto('VERIFICACION_CORREO_SECRET', entorno.VERIFICACION_CORREO_SECRET);
+};
+
+export const obtenerSecretoRecuperacion = (): Uint8Array => {
+  const entorno = esquemaRecuperacion.parse(process.env);
+  if (
+    entorno.RECOVERY_CODE_SECRET === process.env.JWT_ACCESS_SECRET ||
+    entorno.RECOVERY_CODE_SECRET === process.env.JWT_REFRESH_SECRET ||
+    entorno.RECOVERY_CODE_SECRET === process.env.VERIFICACION_CORREO_SECRET
+  ) {
+    throw new Error('RECOVERY_CODE_SECRET debe ser diferente de los demás secretos');
+  }
+  return validarSecreto('RECOVERY_CODE_SECRET', entorno.RECOVERY_CODE_SECRET);
 };
 
 export interface ConfiguracionCorreo {

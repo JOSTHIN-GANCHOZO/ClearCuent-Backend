@@ -2,12 +2,15 @@ import { Router } from 'express';
 
 import {
   cerrarSesion,
+  confirmarRecuperacion,
   confirmarVerificacion,
   login,
   reautenticarPerfil,
   renovar,
+  restablecerContrasena,
   registro,
   solicitarVerificacion,
+  solicitarRecuperacion,
 } from '../controllers/auth.controller.js';
 import {
   autenticarTokenAcceso,
@@ -17,8 +20,12 @@ import {
 } from '../middleware/auth.middleware.js';
 import {
   crearLimiteAuth,
+  crearLimiteConfirmacionRecuperacionCorreo,
   crearLimiteLogin,
   crearLimiteRegistro,
+  crearLimiteRestablecimientoComprobante,
+  crearLimiteRestablecimientoIp,
+  crearLimiteSolicitudRecuperacion,
   crearLimiteVerificacionCorreo,
   crearLimiteVerificacionCorreoHora,
 } from '../middleware/rateLimit.middleware.js';
@@ -38,6 +45,20 @@ export const crearAuthRouter = (): Router => {
   // RF-01: registro público con límite específico de 5 solicitudes por hora y IP.
   router.post('/registro', crearLimiteRegistro(), registro);
   router.post('/login', crearLimiteLogin(), login);
+  // RF-03 CA1-CA4/RNF-04: recuperación pública con límites opacos por correo e IP.
+  router.post('/recuperacion/solicitar', crearLimiteSolicitudRecuperacion(), solicitarRecuperacion);
+  router.post(
+    '/recuperacion/confirmar',
+    crearLimiteRestablecimientoIp(),
+    crearLimiteConfirmacionRecuperacionCorreo(),
+    confirmarRecuperacion,
+  );
+  router.post(
+    '/recuperacion/restablecer',
+    crearLimiteRestablecimientoIp(),
+    crearLimiteRestablecimientoComprobante(),
+    restablecerContrasena,
+  );
   // Enmienda A3/RF-04: reautenticación no destructiva, solo para una sesión MERCHANT vigente.
   router.post(
     '/reauth-perfil',
@@ -48,12 +69,7 @@ export const crearAuthRouter = (): Router => {
     reautenticarPerfil,
   );
   // RF-04 CA1: logout idempotente; es la única ruta que admite access expirado válido.
-  router.post(
-    '/logout',
-    autenticarTokenAccesoLogout,
-    exigirRol('MERCHANT'),
-    cerrarSesion,
-  );
+  router.post('/logout', autenticarTokenAccesoLogout, exigirRol('MERCHANT'), cerrarSesion);
   // RF-02 CA4: la ruta hereda el límite /auth de 30 solicitudes cada 15 minutos.
   router.post('/renovar', renovar);
   return router;

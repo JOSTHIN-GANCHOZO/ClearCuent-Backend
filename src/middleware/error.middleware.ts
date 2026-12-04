@@ -35,6 +35,10 @@ const respuestasAuth = {
     estado: 400,
     mensaje: 'El código no es válido o ha vencido',
   },
+  comprobante_invalido_o_vencido: {
+    estado: 400,
+    mensaje: 'El comprobante no es válido o ha vencido',
+  },
   servicio_no_disponible: {
     estado: 503,
     mensaje: 'El servicio de correo no está disponible',
