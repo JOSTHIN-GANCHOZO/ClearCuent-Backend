@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { jest } from '@jest/globals';
 import argon2 from 'argon2';
@@ -10,14 +10,22 @@ import request from 'supertest';
 import { crearApp } from '../../src/app.js';
 import { obtenerBaseDatos } from '../../src/config/baseDatos.js';
 import { crearLimiteGlobal } from '../../src/middleware/rateLimit.middleware.js';
-import { Dispositivo, Sesion, Usuario } from '../../src/models/index.js';
+import { Dispositivo, Sesion, Usuario, VerificacionCorreo } from '../../src/models/index.js';
+import {
+  crearHashComprobante,
+  crearHmacCorreo,
+} from '../../src/utils/verificacionCorreo.js';
 
 const PREFIJO_CORREO = 'rf01-jest-';
 const CONTRASENA = 'ClaveValida1!';
 const SECRETO_ACCESO = 'A'.repeat(32);
 const SECRETO_RENOVACION = 'B'.repeat(32);
+const SECRETO_VERIFICACION = 'C'.repeat(32);
+const COMPROBANTE_INVALIDO = 'x'.repeat(43);
 const EMISOR = 'clearcuent-api';
 const AUDIENCIA = 'clearcuent-mobile';
+// H-15: la limpieza solo toca los correos creados por esta suite, no toda la tabla.
+const correosSinteticos = new Set<string>();
 
 interface CuerpoError {
   error: {
@@ -50,22 +58,53 @@ interface CuerpoRegistro {
 const crearCuerpo = (
   correo = `${PREFIJO_CORREO}${randomUUID()}@example.com`,
   dispositivoId = randomUUID(),
-) => ({
-  nombre: 'Comerciante Prueba',
-  negocio: 'Negocio Prueba',
-  correo,
-  contrasena: CONTRASENA,
-  confirmarContrasena: CONTRASENA,
-  aceptaPolitica: true,
-  aceptaTerminos: true,
-  declaraMayoriaEdad: true,
-  dispositivoId,
-});
+) => {
+  correosSinteticos.add(correo);
+  return {
+    nombre: 'Comerciante Prueba',
+    negocio: 'Negocio Prueba',
+    correo,
+    contrasena: CONTRASENA,
+    confirmarContrasena: CONTRASENA,
+    aceptaPolitica: true,
+    aceptaTerminos: true,
+    declaraMayoriaEdad: true,
+    dispositivoId,
+    comprobanteVerificacion: COMPROBANTE_INVALIDO,
+  };
+};
+
+// AM-48: los casos que esperan crear cuenta preparan una verificación vigente y no usada.
+const crearCuerpoVerificado = async (): Promise<ReturnType<typeof crearCuerpo>> => {
+  const cuerpo = crearCuerpo();
+  const comprobanteVerificacion = randomBytes(32).toString('base64url');
+  const ahora = new Date();
+  await VerificacionCorreo.create({
+    id: randomUUID(),
+    correoHmac: crearHmacCorreo(cuerpo.correo),
+    hashCodigo: randomBytes(32).toString('hex'),
+    intentosFallidos: 0,
+    expiraCodigoEn: new Date(ahora.getTime() + 15 * 60 * 1000),
+    verificadoEn: ahora,
+    hashComprobante: crearHashComprobante(comprobanteVerificacion),
+    expiraComprobanteEn: new Date(ahora.getTime() + 15 * 60 * 1000),
+    creadoEn: ahora,
+    actualizadoEn: ahora,
+  });
+  return { ...cuerpo, comprobanteVerificacion };
+};
 
 const limpiarDatosSinteticos = async (): Promise<void> => {
-  await Usuario.destroy({
-    where: { correo: { [Op.like]: `${PREFIJO_CORREO}%@example.com` } },
-  });
+  const correos = [...correosSinteticos];
+  if (correos.length > 0) {
+    await VerificacionCorreo.destroy({
+      where: {
+        correoHmac: { [Op.in]: correos.map((correo) => crearHmacCorreo(correo)) },
+      },
+    });
+    await Usuario.destroy({ where: { correo: { [Op.in]: correos } } });
+  }
+  correosSinteticos.clear();
 };
 
 describe('POST /api/v1/auth/registro — RF-01', () => {
@@ -75,6 +114,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
     process.env.NODE_ENV = 'test';
     process.env.JWT_ACCESS_SECRET = SECRETO_ACCESO;
     process.env.JWT_REFRESH_SECRET = SECRETO_RENOVACION;
+    process.env.VERIFICACION_CORREO_SECRET = SECRETO_VERIFICACION;
     await baseDatos.authenticate();
     await limpiarDatosSinteticos();
   });
@@ -92,7 +132,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
   });
 
   test('RF-01 CA1: crea la cuenta MERCHANT, el dispositivo y la sesión con tokens vigentes', async () => {
-    const cuerpo = crearCuerpo();
+    const cuerpo = await crearCuerpoVerificado();
     const correoNormalizado = cuerpo.correo.toUpperCase();
 
     const respuesta = await request(crearApp())
@@ -168,7 +208,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
   });
 
   test('RF-01 CA2: un correo ya registrado responde 409 sin exponer datos de la cuenta', async () => {
-    const cuerpo = crearCuerpo();
+    const cuerpo = await crearCuerpoVerificado();
     const primera = await request(crearApp()).post('/api/v1/auth/registro').send(cuerpo);
     expect(primera.status).toBe(201);
 
@@ -184,8 +224,27 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
     expect(JSON.stringify(segunda.body)).not.toContain(cuerpo.negocio);
   });
 
+  test('RF-01 CA1: normaliza espacios y conserva tildes al guardar nombre y negocio', async () => {
+    const cuerpo = await crearCuerpoVerificado();
+    const respuesta = await request(crearApp())
+      .post('/api/v1/auth/registro')
+      .send({
+        ...cuerpo,
+        nombre: '  Jose\u0301   Mun\u0303oz  ',
+        negocio: '  Panaderi\u0301a   San Jose\u0301  ',
+      });
+
+    expect(respuesta.status).toBe(201);
+    const { datos } = respuesta.body as CuerpoRegistro;
+    expect(datos.usuario.nombre).toBe('José Muñoz');
+    expect(datos.usuario.negocio).toBe('Panadería San José');
+    const usuario = await Usuario.findByPk(datos.usuario.id);
+    expect(usuario?.nombre).toBe('José Muñoz');
+    expect(usuario?.negocio).toBe('Panadería San José');
+  });
+
   test('RF-01 CA2: una carrera que viola UNIQUE se mapea a 409 sin datos de la cuenta', async () => {
-    const cuerpo = crearCuerpo();
+    const cuerpo = await crearCuerpoVerificado();
     const ahora = new Date();
     await Usuario.create({
       id: randomUUID(),
@@ -220,7 +279,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
     ['sinmayusculas123!', 'una mayúscula'],
     ['SinNumerosAquí!', 'un número'],
     ['SinSimbolo123Abc', 'un símbolo'],
-    ['ClaveValida1!'.repeat(10), '128 caracteres'],
+    ['ClaveValida1!'.repeat(6), '64 caracteres'],
   ])('RF-01 CA3: rechaza la contraseña «%s» por %s', async (contrasena, mensaje) => {
     const respuesta = await request(crearApp())
       .post('/api/v1/auth/registro')
@@ -233,6 +292,76 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
     expect(JSON.stringify(error.detalles)).toContain(mensaje);
     expect(JSON.stringify(respuesta.body)).not.toContain(contrasena);
   });
+
+  test.each([
+    ['Josthin', 'al menos un nombre y un apellido'],
+    ['Josthin123 Ganchozo', 'únicamente letras y espacios'],
+    ['Josthin-Ganchozo Cedeño', 'únicamente letras y espacios'],
+  ])('RF-01 CA1: rechaza el nombre «%s» por %s', async (nombre, mensaje) => {
+    const respuesta = await request(crearApp())
+      .post('/api/v1/auth/registro')
+      .send({ ...crearCuerpo(), nombre });
+
+    expect(respuesta.status).toBe(400);
+    const error = (respuesta.body as CuerpoError).error;
+    expect(error.detalles.some((detalle) => detalle.campo === 'nombre')).toBe(true);
+    expect(JSON.stringify(error.detalles)).toContain(mensaje);
+  });
+
+  test.each([
+    ['24/7', 'al menos una letra'],
+    ['Negocio 🚀', 'caracteres no permitidos'],
+    ['A', 'al menos 2 caracteres'],
+  ])('RF-01 CA1: rechaza el negocio «%s» por %s', async (negocio, mensaje) => {
+    const respuesta = await request(crearApp())
+      .post('/api/v1/auth/registro')
+      .send({ ...crearCuerpo(), negocio });
+
+    expect(respuesta.status).toBe(400);
+    const error = (respuesta.body as CuerpoError).error;
+    expect(error.detalles.some((detalle) => detalle.campo === 'negocio')).toBe(true);
+    expect(JSON.stringify(error.detalles)).toContain(mensaje);
+  });
+
+  test.each([
+    [`A ${'b'.repeat(119)}`, 'nombre', '120 caracteres'],
+    [`A${'1'.repeat(80)}`, 'negocio', '80 caracteres'],
+    ['Tienda\u0007', 'negocio', 'caracteres no permitidos'],
+    ['Clave1!con\ncontrol', 'contrasena', 'caracteres de control'],
+  ])('RF-01 CA1/CA3: rechaza frontera o control en %s', async (valor, campo, mensaje) => {
+    const cuerpo = crearCuerpo();
+    const respuesta = await request(crearApp())
+      .post('/api/v1/auth/registro')
+      .send(
+        campo === 'contrasena'
+          ? { ...cuerpo, contrasena: valor, confirmarContrasena: valor }
+          : { ...cuerpo, [campo]: valor },
+      );
+
+    expect(respuesta.status).toBe(400);
+    const error = (respuesta.body as CuerpoError).error;
+    expect(error.detalles.some((detalle) => detalle.campo === campo)).toBe(true);
+    expect(JSON.stringify(error.detalles)).toContain(mensaje);
+  });
+
+  test.each([
+    ['Abcdefg1!x', 'Ab', `A ${'b'.repeat(118)}`],
+    [`Aa1!${'x'.repeat(60)}`, `A${'1'.repeat(79)}`, 'Nombre Apellido'],
+    [' Abcdef1! ', 'Negocio válido', 'Nombre Apellido'],
+  ])(
+    'RF-01 CA1/CA3: acepta límites y conserva la contraseña de longitud %s',
+    async (contrasena, negocio, nombre) => {
+      const cuerpo = await crearCuerpoVerificado();
+      const respuesta = await request(crearApp())
+        .post('/api/v1/auth/registro')
+        .send({ ...cuerpo, nombre, negocio, contrasena, confirmarContrasena: contrasena });
+
+      expect(respuesta.status).toBe(201);
+      const { datos } = respuesta.body as CuerpoRegistro;
+      const usuario = await Usuario.findByPk(datos.usuario.id);
+      expect(await argon2.verify(usuario?.hashContrasena ?? '', contrasena)).toBe(true);
+    },
+  );
 
   test('RF-01 CA3: rechaza una confirmación distinta sin crear la cuenta', async () => {
     const cuerpo = crearCuerpo();
@@ -251,7 +380,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
   test('RF-01 CA4: guarda solo hash Argon2id con los parámetros aprobados', async () => {
     const respuesta = await request(crearApp())
       .post('/api/v1/auth/registro')
-      .send(crearCuerpo());
+      .send(await crearCuerpoVerificado());
 
     expect(respuesta.status).toBe(201);
     const { datos } = respuesta.body as CuerpoRegistro;
@@ -266,14 +395,14 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
 
   test('Enmienda A1: tokenExpo en uso responde 409 y no modifica el dispositivo ajeno', async () => {
     const tokenExpo = `ExpoPushToken[${randomUUID()}]`;
-    const primerCuerpo = crearCuerpo();
+    const primerCuerpo = await crearCuerpoVerificado();
     const primero = await request(crearApp())
       .post('/api/v1/auth/registro')
       .send({ ...primerCuerpo, tokenExpo });
     expect(primero.status).toBe(201);
     const primerUsuario = (primero.body as CuerpoRegistro).datos.usuario;
 
-    const segundoCuerpo = crearCuerpo();
+    const segundoCuerpo = await crearCuerpoVerificado();
     const segundo = await request(crearApp())
       .post('/api/v1/auth/registro')
       .send({ ...segundoCuerpo, tokenExpo });
@@ -299,7 +428,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
     const tokenExpo = `ExpoRace[${randomUUID()}]`;
     const primero = await request(crearApp())
       .post('/api/v1/auth/registro')
-      .send({ ...crearCuerpo(), tokenExpo });
+      .send({ ...(await crearCuerpoVerificado()), tokenExpo });
     expect(primero.status).toBe(201);
     const dispositivoAntes = await Dispositivo.findOne({ where: { tokenExpo } });
 
@@ -307,7 +436,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
     try {
       const respuesta = await request(crearApp())
         .post('/api/v1/auth/registro')
-        .send({ ...crearCuerpo(), tokenExpo });
+        .send({ ...(await crearCuerpoVerificado()), tokenExpo });
 
       expect(respuesta.status).toBe(409);
       expect((respuesta.body as CuerpoError).error.codigo).toBe('token_expo_en_uso');
@@ -324,7 +453,7 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
   test('RN 5.5.5: rol=ADMIN se descarta y zonaHoraria IANA se conserva', async () => {
     const respuesta = await request(crearApp())
       .post('/api/v1/auth/registro')
-      .send({ ...crearCuerpo(), rol: 'ADMIN', zonaHoraria: 'UTC' });
+      .send({ ...(await crearCuerpoVerificado()), rol: 'ADMIN', zonaHoraria: 'UTC' });
 
     expect(respuesta.status).toBe(201);
     expect((respuesta.body as CuerpoRegistro).datos.usuario.rol).toBe('MERCHANT');
@@ -361,13 +490,13 @@ describe('POST /api/v1/auth/registro — RF-01', () => {
 
   test('RF-01 CA1: un UUID de otra cuenta responde 409 seguro y revierte la transacción', async () => {
     const dispositivoId = randomUUID();
-    const primerCuerpo = crearCuerpo();
+    const primerCuerpo = await crearCuerpoVerificado();
     const primera = await request(crearApp())
       .post('/api/v1/auth/registro')
       .send({ ...primerCuerpo, dispositivoId });
     expect(primera.status).toBe(201);
 
-    const segundoCuerpo = crearCuerpo();
+    const segundoCuerpo = await crearCuerpoVerificado();
     const segunda = await request(crearApp())
       .post('/api/v1/auth/registro')
       .send({ ...segundoCuerpo, dispositivoId });
