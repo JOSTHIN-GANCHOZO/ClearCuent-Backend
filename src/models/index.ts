@@ -6,6 +6,7 @@ import { inicializarDispositivo } from './dispositivo.model.js';
 import { inicializarIntentoAutenticacion } from './intentoAutenticacion.model.js';
 import { inicializarSesion } from './sesion.model.js';
 import { inicializarUsuario } from './usuario.model.js';
+import { inicializarVerificacionCorreo } from './verificacionCorreo.model.js';
 
 export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarUsuario(sequelize);
@@ -14,6 +15,7 @@ export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarSesion(sequelize);
   inicializarCodigoRecuperacion(sequelize);
   inicializarCuentaCobro(sequelize);
+  inicializarVerificacionCorreo(sequelize);
 };
 
 export { CodigoRecuperacion } from './codigoRecuperacion.model.js';
@@ -22,3 +24,4 @@ export { Dispositivo } from './dispositivo.model.js';
 export { IntentoAutenticacion } from './intentoAutenticacion.model.js';
 export { Sesion } from './sesion.model.js';
 export { Usuario } from './usuario.model.js';
+export { VerificacionCorreo } from './verificacionCorreo.model.js';
