@@ -31,6 +31,14 @@ const respuestasAuth = {
     estado: 409,
     mensaje: 'El correo ya está registrado',
   },
+  codigo_invalido_o_vencido: {
+    estado: 400,
+    mensaje: 'El código no es válido o ha vencido',
+  },
+  servicio_no_disponible: {
+    estado: 503,
+    mensaje: 'El servicio de correo no está disponible',
+  },
   token_expo_en_uso: {
     estado: 409,
     mensaje: 'El token del dispositivo ya está en uso',
