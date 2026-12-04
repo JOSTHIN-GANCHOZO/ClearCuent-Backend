@@ -10,6 +10,10 @@ import {
 } from '../schemas/auth.schema.js';
 import { registroSchema } from '../schemas/registro.schema.js';
 import {
+  confirmacionVerificacionSchema,
+  solicitudVerificacionSchema,
+} from '../schemas/verificacionCorreo.schema.js';
+import {
   autenticar,
   cerrarSesion as cerrarSesionServicio,
   ErrorAuth,
@@ -17,6 +21,10 @@ import {
   registrar,
   renovarSesion,
 } from '../services/auth.service.js';
+import {
+  confirmarVerificacionCorreo,
+  solicitarVerificacionCorreo,
+} from '../services/verificacionCorreo.service.js';
 
 const detallesValidacion = (error?: ZodError) =>
   error?.issues.map((issue) => ({
@@ -42,6 +50,57 @@ export const registro = async (req: Request, res: Response, next: NextFunction):
   try {
     const datos = await registrar(validacion.data);
     res.status(201).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// AM-48/RF-01 CA6: la solicitud no crea usuario ni recibe contraseña.
+export const solicitarVerificacion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = solicitudVerificacionSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    await solicitarVerificacionCorreo(validacion.data);
+    res.status(202).json({ datos: { mensaje: 'Código enviado' } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const confirmarVerificacion = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = confirmacionVerificacionSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    const datos = await confirmarVerificacionCorreo(validacion.data);
+    res.status(200).json({ datos });
   } catch (error) {
     next(error);
   }

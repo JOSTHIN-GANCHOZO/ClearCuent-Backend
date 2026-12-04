@@ -1,5 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
-import { rateLimit, type Options } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit, type Options } from 'express-rate-limit';
+
+import { crearHmacCorreo } from '../utils/verificacionCorreo.js';
 
 // Contrato Incremento A: toda respuesta 429 incluye Retry-After.
 const responderLimite = (
@@ -40,3 +42,32 @@ export const crearLimiteRegistro = () =>
 
 export const crearLimiteLogin = () =>
   rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, ...opcionesComunes });
+
+// AM-48/RF-01 CA6: los límites por correo usan su HMAC, nunca el correo legible como clave.
+const claveCorreo = (req: Request): string => {
+  const cuerpo = req.body as { correo?: unknown } | undefined;
+  if (typeof cuerpo?.correo === 'string' && cuerpo.correo.length > 0) {
+    try {
+      return `correo:${crearHmacCorreo(cuerpo.correo)}`;
+    } catch {
+      // Sin secreto configurado se conserva una clave estable por IP; el servicio responderá 503.
+    }
+  }
+  return ipKeyGenerator(req.ip ?? 'desconocida');
+};
+
+export const crearLimiteVerificacionCorreo = () =>
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit: 1,
+    keyGenerator: claveCorreo,
+    ...opcionesComunes,
+  });
+
+export const crearLimiteVerificacionCorreoHora = () =>
+  rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: 5,
+    keyGenerator: claveCorreo,
+    ...opcionesComunes,
+  });

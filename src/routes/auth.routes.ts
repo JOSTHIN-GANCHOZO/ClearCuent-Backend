@@ -2,10 +2,12 @@ import { Router } from 'express';
 
 import {
   cerrarSesion,
+  confirmarVerificacion,
   login,
   reautenticarPerfil,
   renovar,
   registro,
+  solicitarVerificacion,
 } from '../controllers/auth.controller.js';
 import {
   autenticarTokenAcceso,
@@ -17,11 +19,22 @@ import {
   crearLimiteAuth,
   crearLimiteLogin,
   crearLimiteRegistro,
+  crearLimiteVerificacionCorreo,
+  crearLimiteVerificacionCorreoHora,
 } from '../middleware/rateLimit.middleware.js';
 
 export const crearAuthRouter = (): Router => {
   const router = Router();
   router.use(crearLimiteAuth());
+  // AM-48/RF-01 CA6: primero se verifica el correo; no se crea usuario en estos pasos.
+  router.post(
+    '/registro/verificacion/solicitar',
+    crearLimiteVerificacionCorreo(),
+    crearLimiteVerificacionCorreoHora(),
+    crearLimiteRegistro(),
+    solicitarVerificacion,
+  );
+  router.post('/registro/verificacion/confirmar', confirmarVerificacion);
   // RF-01: registro público con límite específico de 5 solicitudes por hora y IP.
   router.post('/registro', crearLimiteRegistro(), registro);
   router.post('/login', crearLimiteLogin(), login);

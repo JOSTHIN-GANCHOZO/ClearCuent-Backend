@@ -11,6 +11,19 @@ const esquemaAuth = z.object({
   JWT_REFRESH_SECRET: z.string().min(1),
 });
 
+// AM-48: el HMAC de verificación es independiente de los secretos JWT.
+const esquemaVerificacionCorreo = z.object({
+  VERIFICACION_CORREO_SECRET: z.string().min(1),
+});
+
+const esquemaCorreo = z.object({
+  SMTP_HOST: z.string().trim().min(1),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535),
+  SMTP_USER: z.string().trim().min(1),
+  SMTP_PASSWORD: z.string().min(1),
+  EMAIL_FROM: z.string().trim().min(1),
+});
+
 const validarSecreto = (nombre: string, secreto: string): Uint8Array => {
   const bytes = new TextEncoder().encode(secreto);
   if (bytes.byteLength < 32) {
@@ -34,6 +47,36 @@ export const obtenerConfiguracionAuth = (): ConfiguracionAuth => {
   }
 
   return { secretoAcceso, secretoRenovacion };
+};
+
+export const obtenerSecretoVerificacionCorreo = (): Uint8Array => {
+  const entorno = esquemaVerificacionCorreo.parse(process.env);
+  if (
+    entorno.VERIFICACION_CORREO_SECRET === process.env.JWT_ACCESS_SECRET ||
+    entorno.VERIFICACION_CORREO_SECRET === process.env.JWT_REFRESH_SECRET
+  ) {
+    throw new Error('VERIFICACION_CORREO_SECRET debe ser diferente de los secretos JWT');
+  }
+  return validarSecreto('VERIFICACION_CORREO_SECRET', entorno.VERIFICACION_CORREO_SECRET);
+};
+
+export interface ConfiguracionCorreo {
+  host: string;
+  puerto: number;
+  usuario: string;
+  contrasena: string;
+  remitente: string;
+}
+
+export const obtenerConfiguracionCorreo = (): ConfiguracionCorreo => {
+  const entorno = esquemaCorreo.parse(process.env);
+  return {
+    host: entorno.SMTP_HOST,
+    puerto: entorno.SMTP_PORT,
+    usuario: entorno.SMTP_USER,
+    contrasena: entorno.SMTP_PASSWORD,
+    remitente: entorno.EMAIL_FROM,
+  };
 };
 
 export const obtenerUrlBaseDatos = (): string => {

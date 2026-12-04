@@ -1,12 +1,20 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import argon2 from 'argon2';
-import { QueryTypes, UniqueConstraintError, type Transaction } from 'sequelize';
+import { UniqueConstraintError, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
-import { Dispositivo, IntentoAutenticacion, Sesion, Usuario } from '../models/index.js';
+import {
+  Dispositivo,
+  IntentoAutenticacion,
+  Sesion,
+  Usuario,
+  VerificacionCorreo,
+} from '../models/index.js';
 import type { LoginEntrada, ReautenticacionPerfilEntrada } from '../schemas/auth.schema.js';
 import type { RegistroEntrada } from '../schemas/registro.schema.js';
+import { bloquearCorreo, obtenerAhoraSerializado } from '../utils/transacciones.js';
+import { crearHashComprobante, crearHmacCorreo } from '../utils/verificacionCorreo.js';
 import {
   crearTokenAcceso,
   crearTokens,
@@ -33,6 +41,8 @@ export type CodigoErrorAuth =
   | 'dispositivo_en_uso'
   | 'datos_invalidos'
   | 'correo_ya_registrado'
+  | 'codigo_invalido_o_vencido'
+  | 'servicio_no_disponible'
   | 'token_expo_en_uso'
   | 'token_invalido'
   | 'token_vencido'
@@ -77,24 +87,6 @@ interface PerfilSesionResultado {
 type ResultadoTransaccion =
   | { tipo: 'exito'; datos: LoginResultado }
   | { tipo: 'error'; codigo: CodigoErrorAuth; reintentarEnSegundos?: number };
-
-const bloquearCorreo = async (correo: string, transaction: Transaction): Promise<void> => {
-  await obtenerBaseDatos().query('SELECT pg_advisory_xact_lock(hashtextextended(:correo, 0))', {
-    replacements: { correo },
-    transaction,
-  });
-};
-
-const obtenerAhoraSerializado = async (transaction: Transaction): Promise<Date> => {
-  const [resultado] = await obtenerBaseDatos().query<{ ahora: Date }>(
-    'SELECT clock_timestamp() AS ahora',
-    { type: QueryTypes.SELECT, transaction },
-  );
-  if (!resultado) {
-    throw new Error('No fue posible obtener la hora de la base de datos');
-  }
-  return resultado.ahora;
-};
 
 const registrarFallo = async (
   correo: string,
@@ -463,8 +455,19 @@ const restriccionUnica = (error: unknown): string | undefined => {
 // RF-01 CA1–CA4/RN 5.5.5: registro público, siempre MERCHANT; CA5 queda fuera de esta entrega.
 export const registrar = async (entrada: RegistroEntrada): Promise<LoginResultado> => {
   const baseDatos = obtenerBaseDatos();
+  let correoHmac: string;
+  let hashComprobante: string;
+  try {
+    correoHmac = crearHmacCorreo(entrada.correo);
+    hashComprobante = crearHashComprobante(entrada.comprobanteVerificacion);
+  } catch {
+    throw new ErrorAuth('servicio_no_disponible');
+  }
+
   try {
     return await baseDatos.transaction(async (transaction) => {
+      // AM-48: el bloqueo por correo serializa el consumo del comprobante con la verificación.
+      await bloquearCorreo(entrada.correo, transaction);
       // Un único reloj del servidor para las tres marcas de aceptación (contrato Incremento A).
       const ahora = await obtenerAhoraSerializado(transaction);
 
@@ -475,6 +478,24 @@ export const registrar = async (entrada: RegistroEntrada): Promise<LoginResultad
       });
       if (correoExistente) {
         throw new ErrorAuth('correo_ya_registrado');
+      }
+
+      // AM-48/RF-01 CA6: sin un comprobante vigente, ligado al correo y no usado, no se crea la cuenta.
+      const verificacion = await VerificacionCorreo.findOne({
+        where: { hashComprobante },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (
+        !verificacion ||
+        verificacion.correoHmac !== correoHmac ||
+        verificacion.verificadoEn === null ||
+        verificacion.usadoEn !== null ||
+        verificacion.invalidadoEn !== null ||
+        verificacion.expiraComprobanteEn === null ||
+        verificacion.expiraComprobanteEn.getTime() <= ahora.getTime()
+      ) {
+        throw new ErrorAuth('codigo_invalido_o_vencido');
       }
 
       // Enmienda A1: no se toca un dispositivo ajeno que ya usa este token.
@@ -541,6 +562,12 @@ export const registrar = async (entrada: RegistroEntrada): Promise<LoginResultad
           expiraEn: tokens.renovacionExpiraEn,
           revocadaEn: null,
         },
+        { transaction },
+      );
+
+      // AM-48: el comprobante se consume en la misma transacción que crea la cuenta.
+      await verificacion.update(
+        { usadoEn: ahora, usuarioId },
         { transaction },
       );
 
