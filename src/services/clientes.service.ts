@@ -28,7 +28,12 @@ export const editarCliente = async (
   const cliente = await Cliente.findOne({ where: { id: clienteId, usuarioId } });
   if (!cliente) throw new ErrorCliente('registro_inexistente');
   const cambiosDefinidos = Object.fromEntries(
-    Object.entries(cambios).filter(([, valor]) => valor !== undefined),
+    Object.entries(cambios)
+      .filter(([, valor]) => valor !== undefined)
+      .map(([campo, valor]) => [
+        campo === 'recordatorios_activos' ? 'recordatoriosActivos' : campo,
+        valor,
+      ]),
   );
   await cliente.update(cambiosDefinidos);
   return serializarCliente(cliente);
