@@ -21,6 +21,8 @@ const esquemaRecuperacion = z.object({
   RECOVERY_CODE_SECRET: z.string().min(1),
 });
 
+const esquemaSync = z.object({ SYNC_CURSOR_SECRET: z.string().min(1) });
+
 const esquemaCorreo = z.object({
   SMTP_HOST: z.string().trim().min(1),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535),
@@ -75,6 +77,11 @@ export const obtenerSecretoRecuperacion = (): Uint8Array => {
     throw new Error('RECOVERY_CODE_SECRET debe ser diferente de los demás secretos');
   }
   return validarSecreto('RECOVERY_CODE_SECRET', entorno.RECOVERY_CODE_SECRET);
+};
+
+export const obtenerSecretoCursorSync = (): Uint8Array => {
+  const entorno = esquemaSync.parse(process.env);
+  return validarSecreto('SYNC_CURSOR_SECRET', entorno.SYNC_CURSOR_SECRET);
 };
 
 export interface ConfiguracionCorreo {

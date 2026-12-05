@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 
 import { ErrorAuth } from '../services/auth.service.js';
+import { ErrorCliente } from '../services/clientes.service.js';
 
 const respuestasAuth = {
   credenciales_invalidas: {
@@ -92,6 +93,21 @@ export const manejarErrores = (
         detalles: [],
       },
     });
+    return;
+  }
+
+  if (error instanceof ErrorCliente) {
+    res.status(404).json({ error: { codigo: error.codigo, mensaje: 'El cliente no está disponible', detalles: [] } });
+    return;
+  }
+
+  if (error instanceof Error && error.message === 'cursor_invalido') {
+    res.status(400).json({ error: { codigo: 'cursor_invalido', mensaje: 'El cursor no es válido', detalles: [] } });
+    return;
+  }
+
+  if (error instanceof Error && error.message === 'sesion_revocada') {
+    res.status(401).json({ error: { codigo: 'sesion_revocada', mensaje: 'La sesión ya no está vigente', detalles: [] } });
     return;
   }
 
