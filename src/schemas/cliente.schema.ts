@@ -28,6 +28,8 @@ export const editarClienteSchema = z
     telefono: telefonoSchema.optional(),
     direccion: textoOpcional(300).optional(),
     notas: textoOpcional(1000).optional(),
+    // RF-14 CA1-CA3: configuración por cliente; requiere conexión (RN 5.6.7).
+    recordatorios_activos: z.boolean().optional(),
   })
   .strict()
   .refine((datos) => Object.keys(datos).length > 0, 'Debe enviarse al menos un campo');

@@ -328,4 +328,35 @@ describe('P-02 — RF-09, RF-10 y RF-11', () => {
       .set('Authorization', auth(admin.token)).send({ nombre: 'No permitido' });
     expect(respuesta.status).toBe(403);
   });
+
+  test('RF-14 CA1-CA2: pausa y reactiva recordatorios mediante PATCH confirmado', async () => {
+    const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const app = crearApp();
+
+    const pausado = await request(app).patch(`/api/v1/clientes/${cliente.id}`)
+      .set('Authorization', auth(identidad.token)).send({ recordatorios_activos: false });
+    const reactivado = await request(app).patch(`/api/v1/clientes/${cliente.id}`)
+      .set('Authorization', auth(identidad.token)).send({ recordatorios_activos: true });
+
+    expect(pausado.status).toBe(200);
+    expect(cuerpoPatch(pausado.body as unknown).cliente.recordatorios_activos).toBe(false);
+    expect(reactivado.status).toBe(200);
+    expect(cuerpoPatch(reactivado.body as unknown).cliente.recordatorios_activos).toBe(true);
+  });
+
+  test('RF-14 CA3: rechaza recordatorios no booleanos y oculta clientes ajenos', async () => {
+    const identidad = await crearIdentidad();
+    const ajena = await crearIdentidad();
+    const clienteAjeno = await crearCliente(ajena.usuarioId);
+    const app = crearApp();
+
+    const invalido = await request(app).patch(`/api/v1/clientes/${clienteAjeno.id}`)
+      .set('Authorization', auth(identidad.token)).send({ recordatorios_activos: 'false' });
+    const ajeno = await request(app).patch(`/api/v1/clientes/${clienteAjeno.id}`)
+      .set('Authorization', auth(identidad.token)).send({ recordatorios_activos: false });
+
+    expect(invalido.status).toBe(400);
+    expect(ajeno.status).toBe(404);
+  });
 });
