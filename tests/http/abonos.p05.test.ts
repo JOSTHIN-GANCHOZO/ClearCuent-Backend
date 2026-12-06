@@ -1,0 +1,414 @@
+import { randomUUID } from 'node:crypto';
+
+import { afterAll, afterEach, beforeAll, describe, expect, test } from '@jest/globals';
+import { QueryTypes } from 'sequelize';
+import request from 'supertest';
+
+import { crearApp } from '../../src/app.js';
+import { obtenerBaseDatos } from '../../src/config/baseDatos.js';
+import { actualizarVencimientos } from '../../src/jobs/actualizarVencimientos.job.js';
+import {
+  Abono,
+  AbonoCuota,
+  Cliente,
+  Cuota,
+  Dispositivo,
+  OperacionSync,
+  Sesion,
+  Usuario,
+  Venta,
+} from '../../src/models/index.js';
+import { crearTokenAcceso } from '../../src/services/tokens.service.js';
+
+type Identidad = { usuarioId: string; dispositivoId: string; token: string };
+type Resultado = {
+  resultado: string;
+  resultado_original: string | null;
+  codigo: string | null;
+  motivo: string | null;
+  revisar: boolean;
+  registros: null | {
+    abono: Record<string, unknown>;
+    venta: Record<string, unknown>;
+    cuotas: Array<Record<string, unknown>>;
+    abonos_cuotas: Array<Record<string, unknown>>;
+  };
+};
+
+const baseDatos = obtenerBaseDatos();
+const usuariosCreados: string[] = [];
+const auth = (token: string): string => `Bearer ${token}`;
+
+async function crearIdentidad(): Promise<Identidad> {
+  const usuarioId = randomUUID();
+  const dispositivoId = randomUUID();
+  const sesionId = randomUUID();
+  const ahora = new Date();
+  await Usuario.create({
+    id: usuarioId,
+    nombre: 'Persona sintética',
+    negocio: 'Negocio sintético',
+    correo: `p05-${usuarioId}@example.com`,
+    hashContrasena: 'hash-sintetico-no-real',
+    rol: 'MERCHANT',
+    zonaHoraria: 'America/Guayaquil',
+    politicaAceptadaEn: ahora,
+    terminosAceptadosEn: ahora,
+    mayoriaEdadDeclaradaEn: ahora,
+  });
+  usuariosCreados.push(usuarioId);
+  await Dispositivo.create({ id: dispositivoId, usuarioId });
+  await Sesion.create({
+    id: sesionId,
+    usuarioId,
+    dispositivoId,
+    hashTokenRenovacion: randomUUID(),
+    expiraEn: new Date(ahora.getTime() + 60 * 60 * 1000),
+  });
+  const acceso = await crearTokenAcceso({ usuarioId, rol: 'MERCHANT', sesionId, dispositivoId, ahora });
+  return { usuarioId, dispositivoId, token: acceso.tokenAcceso };
+}
+
+async function crearCliente(usuarioId: string): Promise<Cliente> {
+  return Cliente.create({
+    id: randomUUID(),
+    usuarioId,
+    nombre: 'Cliente sintético',
+    telefono: '+593991234567',
+  });
+}
+
+const operacionVenta = (
+  clienteId: string,
+  cambios: Record<string, unknown> = {},
+) => ({
+  id_operacion: randomUUID(),
+  tipo: 'venta.crear' as const,
+  entidad_id: randomUUID(),
+  creado_en: '2026-12-05T15:00:00Z',
+  datos: {
+    modalidad: 'credito' as const,
+    fecha: '2026-12-05',
+    cliente_id: clienteId,
+    items: [{ id: randomUUID(), concepto: 'Artículo sintético', cantidad: 1, precio_unitario: 5000 }],
+    total: 5000,
+    numero_cuotas: 2,
+    frecuencia: 'mensual' as const,
+    fecha_primera_cuota: '2027-01-31',
+    cuotas: [
+      { id: randomUUID(), numero: 1, fecha_vencimiento: '2027-01-31', monto: 2500 },
+      { id: randomUUID(), numero: 2, fecha_vencimiento: '2027-02-28', monto: 2500 },
+    ],
+    ...cambios,
+  },
+});
+
+const operacionAbono = (ventaId: string, monto: number, cambios: Record<string, unknown> = {}) => ({
+  id_operacion: randomUUID(),
+  tipo: 'abono.crear' as const,
+  entidad_id: randomUUID(),
+  creado_en: '2026-12-05T16:00:00Z',
+  datos: {
+    venta_id: ventaId,
+    monto,
+    fecha: '2026-12-05',
+    metodo_pago: 'efectivo' as const,
+    ...cambios,
+  },
+});
+
+async function push(identidad: Identidad, operaciones: Array<Record<string, unknown>>) {
+  return request(crearApp())
+    .post('/api/v1/sync/push')
+    .set('Authorization', auth(identidad.token))
+    .send({ version_contrato: 1, dispositivo_id: identidad.dispositivoId, operaciones });
+}
+
+const resultados = (respuesta: request.Response): Resultado[] =>
+  (respuesta.body as { resultados: Resultado[] }).resultados;
+
+async function prepararVenta(
+  identidad: Identidad,
+  cambios: Record<string, unknown> = {},
+) {
+  const cliente = await crearCliente(identidad.usuarioId);
+  const operacion = operacionVenta(cliente.id, cambios);
+  const respuesta = await push(identidad, [operacion]);
+  expect(resultados(respuesta)[0]?.resultado).toBe('aceptada');
+  return operacion;
+}
+
+describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
+  const entornoAnterior = {
+    node: process.env.NODE_ENV,
+    access: process.env.JWT_ACCESS_SECRET,
+    refresh: process.env.JWT_REFRESH_SECRET,
+    cursor: process.env.SYNC_CURSOR_SECRET,
+  };
+
+  beforeAll(async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.JWT_ACCESS_SECRET = 'A'.repeat(32);
+    process.env.JWT_REFRESH_SECRET = 'B'.repeat(32);
+    process.env.SYNC_CURSOR_SECRET = 'C'.repeat(32);
+    await baseDatos.authenticate();
+  });
+
+  afterEach(async () => {
+    if (usuariosCreados.length > 0) await Usuario.destroy({ where: { id: usuariosCreados.splice(0) } });
+  });
+
+  afterAll(async () => {
+    process.env.NODE_ENV = entornoAnterior.node;
+    process.env.JWT_ACCESS_SECRET = entornoAnterior.access;
+    process.env.JWT_REFRESH_SECRET = entornoAnterior.refresh;
+    process.env.SYNC_CURSOR_SECRET = entornoAnterior.cursor;
+    await baseDatos.close();
+  });
+
+  test('RF-24 CA1/CA2/CA3: saldo descuenta pago inicial y abono vigente, dejando cuota parcial', async () => {
+    const identidad = await crearIdentidad();
+    const pagoInicialId = randomUUID();
+    const venta = await prepararVenta(identidad, {
+      pago_inicial: { id: pagoInicialId, monto: 1000, metodo_pago: 'transferencia' },
+    });
+    const abono = operacionAbono(venta.entidad_id, 1500);
+    const obtenido = resultados(await push(identidad, [abono]))[0];
+
+    expect(obtenido).toMatchObject({
+      resultado: 'aceptada',
+      revisar: false,
+      registros: {
+        venta: { estado: 'abonada', revisar: false },
+        cuotas: [
+          { numero: 1, monto: 2000, monto_pagado: 1500, estado: 'parcial' },
+          { numero: 2, monto: 2000, monto_pagado: 0, estado: 'pendiente' },
+        ],
+      },
+    });
+    const vigentes = await Abono.findAll({ where: { ventaId: venta.entidad_id, estado: 'vigente' } });
+    expect(vigentes.reduce((suma, item) => suma + Number(item.monto), 0)).toBe(2500);
+    expect(5000 - vigentes.reduce((suma, item) => suma + Number(item.monto), 0)).toBe(2500);
+  });
+
+  test('RF-23 CA1/CA2: 40,00 cubre cuota antigua de 25,00 y aplica 15,00 a la siguiente', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abono = operacionAbono(venta.entidad_id, 4000);
+    const obtenido = resultados(await push(identidad, [abono]))[0];
+
+    expect(obtenido?.registros?.cuotas).toEqual([
+      expect.objectContaining({ numero: 1, monto_pagado: 2500, estado: 'pagada' }),
+      expect.objectContaining({ numero: 2, monto_pagado: 1500, estado: 'parcial' }),
+    ]);
+    expect(obtenido?.registros?.abonos_cuotas).toEqual([
+      expect.objectContaining({ abono_id: abono.entidad_id, cuota_id: venta.datos.cuotas[0]?.id, monto_aplicado: 2500 }),
+      expect.objectContaining({ abono_id: abono.entidad_id, cuota_id: venta.datos.cuotas[1]?.id, monto_aplicado: 1500 }),
+    ]);
+    expect(await AbonoCuota.count({ where: { abonoId: abono.entidad_id } })).toBe(2);
+  });
+
+  test('RF-22 CA4 y RF-24 CA2: permite adelantar un abono antes del vencimiento', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad, {
+      fecha_primera_cuota: '2028-01-31',
+      cuotas: [
+        { id: randomUUID(), numero: 1, fecha_vencimiento: '2028-01-31', monto: 2500 },
+        { id: randomUUID(), numero: 2, fecha_vencimiento: '2028-02-29', monto: 2500 },
+      ],
+    });
+    const obtenido = resultados(await push(identidad, [operacionAbono(venta.entidad_id, 500)]))[0];
+    expect(obtenido).toMatchObject({ resultado: 'aceptada' });
+    if (!obtenido) throw new Error('resultado_no_disponible');
+    expect(obtenido.registros?.cuotas).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ numero: 1, monto_pagado: 500, estado: 'parcial' }),
+      ]),
+    );
+  });
+
+  test.each([0, -1])('RF-22 CA1: rechaza monto %i sin persistir abono', async (monto) => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abono = operacionAbono(venta.entidad_id, monto);
+    const respuesta = await push(identidad, [abono]);
+    expect(respuesta.status).toBe(400);
+    expect((respuesta.body as { error: { codigo: string } }).error.codigo).toBe('lote_invalido');
+    expect(await Abono.count({ where: { id: abono.entidad_id } })).toBe(0);
+  });
+
+  test('RF-22 CA5 y RF-51 CA1/CA3: sobrepago sincronizado se acepta para revisar sin saldo a favor', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abono = operacionAbono(venta.entidad_id, 6000);
+    const obtenido = resultados(await push(identidad, [abono]))[0];
+
+    expect(obtenido).toMatchObject({
+      resultado: 'aceptada',
+      revisar: true,
+      registros: { abono: { monto: 6000, revisar: true }, venta: { estado: 'pagada', revisar: true } },
+    });
+    expect(obtenido?.registros?.abonos_cuotas.reduce(
+      (suma, aplicacion) => suma + Number(aplicacion.monto_aplicado),
+      0,
+    )).toBe(5000);
+    expect(obtenido?.registros?.cuotas.every(({ monto, monto_pagado }) => monto === monto_pagado)).toBe(true);
+  });
+
+  test('RF-24 CA3/CA5/CA6: vencida prevalece y conserva pago parcial y pendiente', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad, {
+      fecha_primera_cuota: '2020-01-01',
+      cuotas: [
+        { id: randomUUID(), numero: 1, fecha_vencimiento: '2020-01-01', monto: 2500 },
+        { id: randomUUID(), numero: 2, fecha_vencimiento: '2020-02-01', monto: 2500 },
+      ],
+    });
+    const obtenido = resultados(await push(identidad, [operacionAbono(venta.entidad_id, 1000)]))[0];
+    expect(obtenido).toMatchObject({
+      registros: {
+        venta: { estado: 'vencida' },
+        cuotas: [
+          { numero: 1, monto: 2500, monto_pagado: 1000, estado: 'vencida' },
+          { numero: 2, monto: 2500, monto_pagado: 0, estado: 'vencida' },
+        ],
+      },
+    });
+  });
+
+  test('RF-24 CA6: el job horario vence cuotas y venta sin requerir un abono', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad, {
+      fecha_primera_cuota: '2026-11-30',
+      cuotas: [
+        { id: randomUUID(), numero: 1, fecha_vencimiento: '2026-11-30', monto: 2500 },
+        { id: randomUUID(), numero: 2, fecha_vencimiento: '2026-12-30', monto: 2500 },
+      ],
+    });
+
+    await actualizarVencimientos();
+
+    const cuotas = await Cuota.findAll({ where: { ventaId: venta.entidad_id }, order: [['numero', 'ASC']] });
+    const ventaActualizada = await Venta.findByPk(venta.entidad_id);
+    expect(cuotas.map(({ estado }) => estado)).toEqual(['vencida', 'pendiente']);
+    expect(ventaActualizada?.estado).toBe('vencida');
+  });
+
+  test('RF-24 CA4: pago total cancela recordatorios pendientes de todas las cuotas', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const ids = venta.datos.cuotas.map(({ id }) => id);
+    for (const cuotaId of ids) {
+      await baseDatos.query(
+        `INSERT INTO recordatorios
+          (id, usuario_id, cuota_id, fecha_envio, canal, estado, creado_en, actualizado_en)
+         VALUES (:id, :usuarioId, :cuotaId, NOW(), 'push', 'pendiente', NOW(), NOW())`,
+        { replacements: { id: randomUUID(), usuarioId: identidad.usuarioId, cuotaId } },
+      );
+    }
+    const obtenido = resultados(await push(identidad, [operacionAbono(venta.entidad_id, 5000)]))[0];
+    expect(obtenido).toMatchObject({ resultado: 'aceptada', registros: { venta: { estado: 'pagada' } } });
+    const filas = await baseDatos.query<{ estado: string }>(
+      'SELECT estado FROM recordatorios WHERE usuario_id=:usuarioId ORDER BY cuota_id',
+      { replacements: { usuarioId: identidad.usuarioId }, type: QueryTypes.SELECT },
+    );
+    expect(filas).toHaveLength(2);
+    expect(filas.every(({ estado }) => estado === 'cancelado')).toBe(true);
+  });
+
+  test('RF-22 CA1 y RF-24 CA1: rechaza abono sobre venta anulada sin efectos parciales', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    await baseDatos.query(
+      `UPDATE ventas
+       SET estado = 'anulada', motivo_anulacion = 'Anulación sintética de prueba'
+       WHERE id = :ventaId`,
+      { replacements: { ventaId: venta.entidad_id } },
+    );
+    const abono = operacionAbono(venta.entidad_id, 1000);
+    const obtenido = resultados(await push(identidad, [abono]))[0];
+    expect(obtenido).toMatchObject({ resultado: 'rechazada', codigo: 'venta_anulada', registros: null });
+    expect(await Abono.count({ where: { id: abono.entidad_id } })).toBe(0);
+    expect(await AbonoCuota.count({ where: { abonoId: abono.entidad_id } })).toBe(0);
+  });
+
+  test('RF-22 CA1, RF-48 CA2: reenvío es idempotente y no duplica historial ni aplicaciones', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abono = operacionAbono(venta.entidad_id, 1000);
+    const primera = resultados(await push(identidad, [abono]))[0];
+    const repetida = resultados(await push(identidad, [abono]))[0];
+    expect(primera?.resultado).toBe('aceptada');
+    expect(repetida).toMatchObject({ resultado: 'duplicada', resultado_original: 'aceptada' });
+    expect(await Abono.count({ where: { id: abono.entidad_id } })).toBe(1);
+    expect(await AbonoCuota.count({ where: { abonoId: abono.entidad_id } })).toBe(1);
+    expect(await OperacionSync.count({ where: { idOperacion: abono.id_operacion } })).toBe(1);
+  });
+
+  test('RF-22 CA1 y RF-05: venta ajena se oculta como inexistente y no registra el abono', async () => {
+    const propietario = await crearIdentidad();
+    const ajeno = await crearIdentidad();
+    const venta = await prepararVenta(propietario);
+    const abono = operacionAbono(venta.entidad_id, 1000);
+    const obtenido = resultados(await push(ajeno, [abono]))[0];
+    expect(obtenido).toMatchObject({ resultado: 'rechazada', codigo: 'registro_inexistente', registros: null });
+    expect(JSON.stringify(obtenido)).not.toContain(propietario.usuarioId);
+    expect(await Abono.count({ where: { id: abono.entidad_id } })).toBe(0);
+  });
+
+  test('RF-22 CA1, RF-05 y RF-48 CA2: colisión UUID ajena es uniforme, atómica e idempotente', async () => {
+    const propietario = await crearIdentidad();
+    const ajeno = await crearIdentidad();
+    const ventaPropia = await prepararVenta(propietario);
+    const ventaAjena = await prepararVenta(ajeno);
+    const original = operacionAbono(ventaPropia.entidad_id, 500);
+    expect(resultados(await push(propietario, [original]))[0]?.resultado).toBe('aceptada');
+    const colision = operacionAbono(ventaAjena.entidad_id, 700);
+    colision.entidad_id = original.entidad_id;
+
+    const primera = resultados(await push(ajeno, [colision]))[0];
+    const repetida = resultados(await push(ajeno, [colision]))[0];
+    expect(primera).toMatchObject({ resultado: 'rechazada', codigo: 'datos_invalidos', registros: null });
+    expect(JSON.stringify(primera)).not.toContain(propietario.usuarioId);
+    expect(repetida).toMatchObject({ resultado: 'duplicada', resultado_original: 'rechazada' });
+    expect(await Abono.count({ where: { id: original.entidad_id } })).toBe(1);
+    expect(await AbonoCuota.count({ where: { abonoId: original.entidad_id } })).toBe(1);
+  });
+
+  test('RF-23 CA2: historial sync publica abono y sus aplicaciones solo al propietario', async () => {
+    const identidad = await crearIdentidad();
+    const ajeno = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abono = operacionAbono(venta.entidad_id, 4000);
+    expect(resultados(await push(identidad, [abono]))[0]?.resultado).toBe('aceptada');
+
+    const propia = await request(crearApp())
+      .get('/api/v1/sync/cambios?version_contrato=1&limite=500')
+      .set('Authorization', auth(identidad.token));
+    const extraña = await request(crearApp())
+      .get('/api/v1/sync/cambios?version_contrato=1&limite=500')
+      .set('Authorization', auth(ajeno.token));
+    const cambiosPropios = (propia.body as { cambios: Record<string, Array<{ abono_id?: string; id: string }>> }).cambios;
+    const cambiosAjenos = (extraña.body as { cambios: Record<string, Array<{ abono_id?: string; id: string }>> }).cambios;
+    expect(cambiosPropios.abonos?.map(({ id }) => id)).toContain(abono.entidad_id);
+    expect(cambiosPropios.abonos_cuotas?.filter(({ abono_id }) => abono_id === abono.entidad_id)).toHaveLength(2);
+    expect(JSON.stringify(cambiosAjenos)).not.toContain(abono.entidad_id);
+  });
+
+  test('RF-23 CA1 y RNF-08: abonos concurrentes serializan saldo y no dejan cuotas sobreaplicadas', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const primero = operacionAbono(venta.entidad_id, 3000);
+    const segundo = operacionAbono(venta.entidad_id, 3000);
+    const respuestas = await Promise.all([push(identidad, [primero]), push(identidad, [segundo])]);
+    const obtenidos = respuestas.map((respuesta) => resultados(respuesta)[0]);
+
+    expect(obtenidos.every((item) => item?.resultado === 'aceptada')).toBe(true);
+    expect(obtenidos.filter((item) => item?.revisar)).toHaveLength(1);
+    const cuotas = await Cuota.findAll({ where: { ventaId: venta.entidad_id } });
+    expect(cuotas.reduce((suma, cuota) => suma + Number(cuota.montoPagado), 0)).toBe(5000);
+    expect(cuotas.every((cuota) => Number(cuota.montoPagado) <= Number(cuota.monto))).toBe(true);
+    const aplicaciones = await AbonoCuota.findAll({ where: { ventaId: venta.entidad_id } });
+    expect(aplicaciones.reduce((suma, aplicacion) => suma + Number(aplicacion.montoAplicado), 0)).toBe(5000);
+  });
+});
