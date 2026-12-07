@@ -34,6 +34,21 @@ type ResultadoOperacion = {
   }>;
 };
 
+type EntradaOperacion = PushSyncEntrada['operaciones'][number];
+type OperacionVenta = Extract<EntradaOperacion, { tipo: 'venta.crear' }>;
+type DatosVentaCredito = Extract<OperacionVenta['datos'], { modalidad: 'credito' }>;
+type DatosVentaContado = Extract<OperacionVenta['datos'], { modalidad: 'contado' }>;
+type OperacionVentaCredito = {
+  id_operacion: string;
+  entidad_id: string;
+  datos: DatosVentaCredito;
+};
+type OperacionVentaContado = {
+  id_operacion: string;
+  entidad_id: string;
+  datos: DatosVentaContado;
+};
+
 const resultadoRechazado = (
   idOperacion: string,
   codigo: string,
@@ -52,7 +67,7 @@ const resultadoRechazado = (
 
 const procesarVentaCredito = async (
   usuarioId: string,
-  operacion: Extract<PushSyncEntrada['operaciones'][number], { tipo: 'venta.crear' }>,
+  operacion: OperacionVentaCredito,
   transaction: Transaction,
 ): Promise<ResultadoOperacion> => {
   const datos = operacion.datos;
@@ -327,6 +342,204 @@ const procesarVentaCredito = async (
   };
 };
 
+const procesarVentaContado = async (
+  usuarioId: string,
+  operacion: OperacionVentaContado,
+  transaction: Transaction,
+): Promise<ResultadoOperacion> => {
+  const datos = operacion.datos;
+  // RF-16 CA2: el cliente es opcional; un UUID debe existir y ser del usuario (RF-05).
+  // A6 B-2: null explícito también significa "sin cliente".
+  if (datos.cliente_id !== undefined && datos.cliente_id !== null) {
+    const cliente = await Cliente.findOne({
+      where: { id: datos.cliente_id, usuarioId },
+      transaction,
+    });
+    if (!cliente)
+      return resultadoRechazado(
+        operacion.id_operacion,
+        'registro_inexistente',
+        'El cliente no está disponible',
+      );
+  }
+  if (datos.items.some((item) => item.producto_id !== undefined)) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'datos_invalidos',
+      'Esta etapa admite únicamente ítems manuales',
+    );
+  }
+  const idsItems = new Set(datos.items.map(({ id }) => id));
+  if (idsItems.size !== datos.items.length) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'datos_invalidos',
+      'Los ítems no son coherentes',
+    );
+  }
+  // RF-17 CA7; RN 5.2.5: el servidor recalcula el total y rechaza cualquier desborde.
+  const total = datos.items.reduce((acumulado, item) => {
+    const subtotal = item.cantidad * item.precio_unitario;
+    if (!Number.isSafeInteger(subtotal) || !Number.isSafeInteger(acumulado + subtotal))
+      return Number.NaN;
+    return acumulado + subtotal;
+  }, 0);
+  if (!Number.isSafeInteger(total)) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'datos_invalidos',
+      'La cantidad, el precio o el total exceden el máximo permitido',
+    );
+  }
+  const existente = await Venta.findByPk(operacion.entidad_id, { transaction });
+  if (existente) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'datos_invalidos',
+      'El identificador de la venta ya está en uso',
+    );
+  }
+  const [itemsExistentes, pagoExistente] = await Promise.all([
+    Promise.all(datos.items.map(({ id }) => VentaItem.findByPk(id, { transaction }))),
+    Abono.findByPk(datos.pago.id, { transaction }),
+  ]);
+  if (itemsExistentes.some((item) => item !== null) || pagoExistente !== null) {
+    // RF-05: la respuesta es idéntica aunque el UUID pertenezca a otro usuario.
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'datos_invalidos',
+      'Uno o más identificadores de la venta ya están en uso',
+    );
+  }
+
+  const ahora = new Date();
+  const clienteId = datos.cliente_id ?? null;
+  await Venta.create(
+    {
+      id: operacion.entidad_id,
+      usuarioId,
+      clienteId,
+      modalidad: 'contado',
+      total,
+      fecha: datos.fecha,
+      // Esquema v1: contado no tiene cronograma de cuotas.
+      numeroCuotas: null,
+      frecuencia: null,
+      // RF-16 CA4: la venta al contado queda pagada en el acto.
+      estado: 'pagada',
+      revisar: false,
+      codigoProvisional: datos.codigo_provisional ?? null,
+      creadoEn: ahora,
+      actualizadoEn: ahora,
+    },
+    { transaction },
+  );
+  await VentaItem.bulkCreate(
+    datos.items.map((item) => ({
+      id: item.id,
+      usuarioId,
+      ventaId: operacion.entidad_id,
+      productoId: null,
+      concepto: item.concepto,
+      cantidad: item.cantidad,
+      precioUnitario: item.precio_unitario,
+      creadoEn: ahora,
+      actualizadoEn: ahora,
+    })),
+    { transaction },
+  );
+  // RF-16 CA4; RN 5.3.3: el pago se guarda como Abono de tipo contado, sin cuotas.
+  await Abono.create(
+    {
+      id: datos.pago.id,
+      usuarioId,
+      ventaId: operacion.entidad_id,
+      monto: total,
+      fecha: datos.fecha,
+      metodoPago: datos.pago.metodo_pago,
+      referencia: datos.pago.referencia ?? null,
+      tipo: 'contado',
+      revisar: false,
+      codigoComprobante: null,
+      codigoProvisional: null,
+      estado: 'vigente',
+      creadoEn: ahora,
+      actualizadoEn: ahora,
+    },
+    { transaction },
+  );
+
+  const diferencias: ResultadoOperacion['diferencias'] = [];
+  if (datos.total !== total)
+    diferencias.push({
+      entidad: 'venta',
+      entidad_id: operacion.entidad_id,
+      campos: [{ campo: 'total', valor_local: datos.total, valor_servidor: total }],
+    });
+  const timestamp = ahora.toISOString();
+  return {
+    id_operacion: operacion.id_operacion,
+    resultado: 'aceptada',
+    resultado_original: null,
+    codigo: null,
+    motivo: null,
+    comprobante_definitivo: null,
+    revisar: false,
+    diferencias,
+    registros: {
+      venta: {
+        id: operacion.entidad_id,
+        usuario_id: usuarioId,
+        cliente_id: clienteId,
+        modalidad: 'contado',
+        total,
+        fecha: datos.fecha,
+        numero_cuotas: null,
+        frecuencia: null,
+        estado: 'pagada',
+        motivo_anulacion: null,
+        revisar: false,
+        codigo_comprobante: null,
+        codigo_provisional: datos.codigo_provisional ?? null,
+        creado_en: timestamp,
+        actualizado_en: timestamp,
+      },
+      items: datos.items.map((item) => ({
+        id: item.id,
+        usuario_id: usuarioId,
+        venta_id: operacion.entidad_id,
+        producto_id: null,
+        concepto: item.concepto,
+        cantidad: item.cantidad,
+        precio_unitario: item.precio_unitario,
+        creado_en: timestamp,
+        actualizado_en: timestamp,
+      })),
+      cuotas: [],
+      abonos: [
+        {
+          id: datos.pago.id,
+          usuario_id: usuarioId,
+          venta_id: operacion.entidad_id,
+          monto: total,
+          fecha: datos.fecha,
+          metodo_pago: datos.pago.metodo_pago,
+          referencia: datos.pago.referencia ?? null,
+          tipo: 'contado',
+          revisar: false,
+          codigo_comprobante: null,
+          codigo_provisional: null,
+          estado: 'vigente',
+          motivo_anulacion: null,
+          creado_en: timestamp,
+          actualizado_en: timestamp,
+        },
+      ],
+      abonos_cuotas: [],
+    },
+  };
+};
+
 const fechaActualEnZona = (zonaHoraria: string): string => {
   const partes = new Intl.DateTimeFormat('en-CA', {
     timeZone: zonaHoraria,
@@ -587,7 +800,20 @@ const procesarOperacion = async (
   }
 
   if (operacion.tipo === 'venta.crear') {
-    const respuesta = await procesarVentaCredito(usuarioId, operacion, transaction);
+    // RF-16/RF-17: se despacha por modalidad conservando el flujo de crédito.
+    const base = { id_operacion: operacion.id_operacion, entidad_id: operacion.entidad_id };
+    const respuesta =
+      operacion.datos.modalidad === 'contado'
+        ? await procesarVentaContado(
+            usuarioId,
+            { ...base, datos: operacion.datos },
+            transaction,
+          )
+        : await procesarVentaCredito(
+            usuarioId,
+            { ...base, datos: operacion.datos },
+            transaction,
+          );
     await OperacionSync.create(
       {
         idOperacion: operacion.id_operacion,

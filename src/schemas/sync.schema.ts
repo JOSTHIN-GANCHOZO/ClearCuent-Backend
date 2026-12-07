@@ -16,12 +16,14 @@ const operacionClienteSchema = z
 // RN 5.2.7: no basta la forma; se rechazan días inexistentes del calendario.
 const fechaNegocioSchema = z.string().refine(esFechaNegocioValida);
 const enteroPositivo = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+// A6 M-2: la columna cantidad es INTEGER (máximo 2147483647); acotarla evita un 500.
+const cantidadItem = z.number().int().positive().max(2147483647);
 
 const itemVentaSchema = z
   .object({
     id: z.string().uuid(),
     concepto: z.string().trim().min(1).max(160),
-    cantidad: enteroPositivo,
+    cantidad: cantidadItem,
     precio_unitario: enteroPositivo,
     producto_id: z.string().uuid().optional(),
   })
@@ -72,6 +74,40 @@ const operacionVentaCreditoSchema = z
   })
   .strict();
 
+// RF-16 CA1/CA3/CA5; contrato §2: contado exige pago {id, metodo_pago}; cliente y
+// referencia opcionales. `.strict()` rechaza campos de crédito y cualquier desconocido.
+const pagoContadoSchema = z
+  .object({
+    id: z.string().uuid(),
+    metodo_pago: z.enum(['efectivo', 'transferencia']),
+    referencia: z.string().trim().min(1).max(120).optional(),
+  })
+  .strict();
+
+const operacionVentaContadoSchema = z
+  .object({
+    id_operacion: z.string().uuid(),
+    tipo: z.literal('venta.crear'),
+    entidad_id: z.string().uuid(),
+    creado_en: z.string().datetime({ offset: true }),
+    datos: z
+      .object({
+        modalidad: z.literal('contado'),
+        fecha: fechaNegocioSchema,
+        items: z.array(itemVentaSchema).min(1),
+        total: enteroPositivo,
+        pago: pagoContadoSchema,
+        // A6 B-2: se admite null explícito y se trata como "sin cliente".
+        cliente_id: z.string().uuid().nullable().optional(),
+        codigo_provisional: z
+          .string()
+          .regex(/^P-\d{6}$/)
+          .optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
 const operacionAbonoSchema = z
   .object({
     id_operacion: z.string().uuid(),
@@ -101,9 +137,12 @@ export const pushSyncSchema = z
     dispositivo_id: z.string().uuid(),
     operaciones: z
       .array(
-        z.discriminatedUnion('tipo', [
+        // RF-16: venta.crear admite dos variantes estrictas según `datos.modalidad`
+        // (cada una es estricta; el discriminante de nivel superior es `tipo`).
+        z.union([
           operacionClienteSchema,
           operacionVentaCreditoSchema,
+          operacionVentaContadoSchema,
           operacionAbonoSchema,
         ]),
       )

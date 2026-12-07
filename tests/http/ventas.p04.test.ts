@@ -409,8 +409,10 @@ describe('P-04 — RF-15, RF-17 y RF-18 por /sync', () => {
   });
 
   test.each([
-    ['multiplicación', [{ cantidad: Number.MAX_SAFE_INTEGER, precio_unitario: 2 }]],
-    ['suma', [{ cantidad: Number.MAX_SAFE_INTEGER, precio_unitario: 1 }, { cantidad: 1, precio_unitario: 1 }]],
+    // A6 M-2: `cantidad` se acota al INTEGER de PostgreSQL; el desborde de dinero se
+    // prueba con cantidad pequeña y `precio_unitario` grande.
+    ['multiplicación', [{ cantidad: 2, precio_unitario: Number.MAX_SAFE_INTEGER }]],
+    ['suma', [{ cantidad: 1, precio_unitario: Number.MAX_SAFE_INTEGER }, { cantidad: 1, precio_unitario: 1 }]],
   ])('RF-15 CA1 y RF-17 CA7: rechaza desborde seguro de %s sin persistencia parcial', async (_caso, valores) => {
     const identidad = await crearIdentidad();
     const cliente = await crearCliente(identidad.usuarioId);
@@ -419,6 +421,19 @@ describe('P-04 — RF-15, RF-17 y RF-18 por /sync', () => {
     const respuesta = await push(identidad, operacion);
     expect(respuesta.status).toBe(200);
     expect(resultado(respuesta)).toMatchObject({ resultado: 'rechazada', codigo: 'datos_invalidos', registros: null });
+    expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
+    expect(await VentaItem.count({ where: { ventaId: operacion.entidad_id } })).toBe(0);
+  });
+
+  test('RF-15 CA3: una cantidad mayor al INTEGER de PostgreSQL se rechaza en formato', async () => {
+    const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionVenta(cliente.id, {
+      items: [{ id: randomUUID(), concepto: 'X', cantidad: 2147483648, precio_unitario: 1 }],
+    });
+    const respuesta = await push(identidad, operacion);
+    expect(respuesta.status).toBe(400);
+    expect((respuesta.body as { error: { codigo: string } }).error.codigo).toBe('lote_invalido');
     expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
     expect(await VentaItem.count({ where: { ventaId: operacion.entidad_id } })).toBe(0);
   });
