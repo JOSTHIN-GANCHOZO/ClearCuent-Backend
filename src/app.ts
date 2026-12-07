@@ -7,6 +7,7 @@ import { exigirHttps } from './middleware/https.middleware.js';
 import { crearLimiteGlobal } from './middleware/rateLimit.middleware.js';
 import { crearAuthRouter } from './routes/auth.routes.js';
 import { crearClientesRouter } from './routes/clientes.routes.js';
+import { crearCuentasCobroRouter } from './routes/cuentasCobro.routes.js';
 import { crearSyncRouter } from './routes/sync.routes.js';
 
 export const crearApp = (): express.Express => {
@@ -21,6 +22,7 @@ export const crearApp = (): express.Express => {
   app.use(express.json());
   app.use('/api/v1/auth', crearAuthRouter());
   app.use('/api/v1/clientes', crearClientesRouter());
+  app.use('/api/v1/cuentas-cobro', crearCuentasCobroRouter());
   app.use('/api/v1/sync', crearSyncRouter());
   app.use(manejarErrores);
   return app;
