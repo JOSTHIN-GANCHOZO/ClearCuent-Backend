@@ -272,7 +272,7 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     expect((await Venta.findByPk(operacion.entidad_id))?.clienteId).toBe(cliente.id);
   });
 
-  test('RF-16 CA2 y RF-05: cliente ajeno se rechaza como registro_inexistente sin revelar propietario', async () => {
+  test('RF-16 CA2 y RF-05: cliente ajeno recibe la misma respuesta recuperable sin revelar datos', async () => {
     const identidad = await crearIdentidad();
     const ajena = await crearIdentidad();
     const clienteAjeno = await crearCliente(ajena.usuarioId);
@@ -280,22 +280,22 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     const obtenido = primero(await push(identidad, [operacion]));
 
     expect(obtenido).toMatchObject({
-      resultado: 'rechazada',
-      codigo: 'registro_inexistente',
+      resultado: 'reintentar',
+      codigo: 'dependencia_pendiente',
       registros: null,
     });
     expect(JSON.stringify(obtenido)).not.toContain(ajena.usuarioId);
     expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
   });
 
-  test('RF-16 CA2 y RF-05: cliente inexistente se rechaza como registro_inexistente', async () => {
+  test('RF-16 CA2 y RF-05: cliente inexistente recibe la misma respuesta recuperable sin revelar datos', async () => {
     const identidad = await crearIdentidad();
     const operacion = operacionContado({ cliente_id: randomUUID() });
     const obtenido = primero(await push(identidad, [operacion]));
 
     expect(obtenido).toMatchObject({
-      resultado: 'rechazada',
-      codigo: 'registro_inexistente',
+      resultado: 'reintentar',
+      codigo: 'dependencia_pendiente',
       registros: null,
     });
     expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);

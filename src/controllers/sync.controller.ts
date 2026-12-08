@@ -27,7 +27,7 @@ export const push = async (req: Request, res: Response, next: NextFunction): Pro
 export const cambios = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   const validacion = cambiosSyncSchema.safeParse(req.query);
   if (!validacion.success) {
-    if (versionEnviada((req.query as { version_contrato?: unknown }).version_contrato)) {
+    if (req.query.version_contrato !== undefined && req.query.version_contrato !== '1') {
       return responderError(res, 'version_no_soportada', 'La versión del contrato no está soportada');
     }
     return responderError(res, 'datos_invalidos', 'Los datos enviados no son válidos');

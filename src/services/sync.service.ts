@@ -20,7 +20,7 @@ import { serializarCliente } from './clientes.service.js';
 
 type ResultadoOperacion = {
   id_operacion: string;
-  resultado: 'aceptada' | 'duplicada' | 'rechazada';
+  resultado: 'aceptada' | 'duplicada' | 'rechazada' | 'reintentar';
   resultado_original: 'aceptada' | 'rechazada' | null;
   codigo: string | null;
   motivo: string | null;
@@ -65,6 +65,12 @@ const resultadoRechazado = (
   diferencias: [],
 });
 
+// RN 5.5.1/RF-05: una dependencia ausente o ajena es indistinguible para el emisor.
+const dependenciaPendiente = (idOperacion: string): ResultadoOperacion => ({
+  ...resultadoRechazado(idOperacion, 'dependencia_pendiente', 'Falta sincronizar una dependencia'),
+  resultado: 'reintentar',
+});
+
 const procesarVentaCredito = async (
   usuarioId: string,
   operacion: OperacionVentaCredito,
@@ -76,11 +82,7 @@ const procesarVentaCredito = async (
     transaction,
   });
   if (!cliente)
-    return resultadoRechazado(
-      operacion.id_operacion,
-      'registro_inexistente',
-      'El cliente no está disponible',
-    );
+    return dependenciaPendiente(operacion.id_operacion);
   if (datos.items.some((item) => item.producto_id !== undefined)) {
     return resultadoRechazado(
       operacion.id_operacion,
@@ -356,11 +358,7 @@ const procesarVentaContado = async (
       transaction,
     });
     if (!cliente)
-      return resultadoRechazado(
-        operacion.id_operacion,
-        'registro_inexistente',
-        'El cliente no está disponible',
-      );
+      return dependenciaPendiente(operacion.id_operacion);
   }
   if (datos.items.some((item) => item.producto_id !== undefined)) {
     return resultadoRechazado(
@@ -578,11 +576,7 @@ const procesarAbono = async (
     lock: transaction.LOCK.UPDATE,
   });
   if (!venta) {
-    return resultadoRechazado(
-      operacion.id_operacion,
-      'registro_inexistente',
-      'La venta no está disponible',
-    );
+    return dependenciaPendiente(operacion.id_operacion);
   }
   if (venta.estado === 'anulada') {
     return resultadoRechazado(operacion.id_operacion, 'venta_anulada', 'La venta está anulada');
@@ -814,6 +808,7 @@ const procesarOperacion = async (
             { ...base, datos: operacion.datos },
             transaction,
           );
+    if (respuesta.resultado === 'reintentar') return respuesta;
     await OperacionSync.create(
       {
         idOperacion: operacion.id_operacion,
@@ -832,6 +827,7 @@ const procesarOperacion = async (
 
   if (operacion.tipo === 'abono.crear') {
     const respuesta = await procesarAbono(usuarioId, operacion, transaction);
+    if (respuesta.resultado === 'reintentar') return respuesta;
     await OperacionSync.create(
       {
         idOperacion: operacion.id_operacion,
@@ -950,11 +946,16 @@ const firmarCursor = (cursor: Cursor): string => {
 };
 
 const leerCursor = (valor: string, usuarioId: string): Cursor => {
-  const [datos, firma] = valor.split('.');
-  if (!datos || !firma) throw new Error('cursor_invalido');
+  const partes = valor.split('.');
+  const [datos, firma] = partes;
+  if (partes.length !== 2 || !datos || !firma) throw new Error('cursor_invalido');
   const esperada = createHmac('sha256', obtenerSecretoCursorSync()).update(datos).digest();
   const recibida = Buffer.from(firma, 'base64url');
-  if (esperada.length !== recibida.length || !timingSafeEqual(esperada, recibida))
+  if (
+    recibida.toString('base64url') !== firma ||
+    esperada.length !== recibida.length ||
+    !timingSafeEqual(esperada, recibida)
+  )
     throw new Error('cursor_invalido');
   const cursor = JSON.parse(Buffer.from(datos, 'base64url').toString('utf8')) as Cursor;
   if (

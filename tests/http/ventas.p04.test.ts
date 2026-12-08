@@ -217,13 +217,13 @@ describe('P-04 — RF-15, RF-17 y RF-18 por /sync', () => {
     expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
   });
 
-  test('RF-17 CA1: cliente ajeno se trata contractualmente como registro inexistente', async () => {
+  test('RF-17 CA1: cliente ajeno recibe la misma respuesta recuperable sin revelar datos', async () => {
     const identidad = await crearIdentidad();
     const ajena = await crearIdentidad();
     const clienteAjeno = await crearCliente(ajena.usuarioId);
     const respuesta = await push(identidad, operacionVenta(clienteAjeno.id));
     expect(respuesta.status).toBe(200);
-    expect(resultado(respuesta)).toMatchObject({ resultado: 'rechazada', codigo: 'registro_inexistente', registros: null });
+    expect(resultado(respuesta)).toMatchObject({ resultado: 'reintentar', codigo: 'dependencia_pendiente', registros: null });
   });
 
   test('RF-17 CA2/CA7: rechaza cuotas incoherentes y la operación no guarda parcialmente la venta', async () => {
