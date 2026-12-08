@@ -19,11 +19,11 @@ export const crearApp = (): express.Express => {
   app.use(helmet());
   app.use(exigirHttps);
   app.use(crearLimiteGlobal());
+  app.use('/api/v1/sync', crearSyncRouter());
   app.use(express.json());
   app.use('/api/v1/auth', crearAuthRouter());
   app.use('/api/v1/clientes', crearClientesRouter());
   app.use('/api/v1/cuentas-cobro', crearCuentasCobroRouter());
-  app.use('/api/v1/sync', crearSyncRouter());
   app.use(manejarErrores);
   return app;
 };
