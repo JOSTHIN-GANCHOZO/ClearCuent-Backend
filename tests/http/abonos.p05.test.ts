@@ -276,6 +276,106 @@ describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
     });
   });
 
+  test('RF-49: lote inválido no escribe, rechazo de negocio permite continuar y se conserva', async () => {
+    const identidad = await crearIdentidad();
+    const cliente = {
+      tipo: 'cliente.crear', id_operacion: randomUUID(), entidad_id: randomUUID(),
+      creado_en: new Date().toISOString(), datos: { nombre: 'Prueba', telefono: '+593991234567' },
+    };
+    expect((await push(identidad, [cliente, {}])).status).toBe(400);
+    expect(await Cliente.count({ where: { id: cliente.entidad_id } })).toBe(0);
+    const colision = { ...cliente, id_operacion: randomUUID() };
+    const venta = operacionVenta(cliente.entidad_id);
+    const lote = resultados(await push(identidad, [cliente, colision, venta]));
+    expect(lote.map((r) => r.resultado)).toEqual(['aceptada', 'rechazada', 'aceptada']);
+    expect(resultados(await push(identidad, [colision]))[0]).toMatchObject({
+      resultado: 'duplicada', resultado_original: 'rechazada', codigo: lote[1]?.codigo,
+    });
+  });
+
+  test('RF-49: límite de cuerpo v1 y recuperación de cursor alterado', async () => {
+    const identidad = await crearIdentidad();
+    const app = crearApp();
+    const enviar = (n: number) => request(app).post('/api/v1/sync/push')
+      .set('Authorization', auth(identidad.token)).send({ relleno: 'a'.repeat(n) });
+    expect((await enviar(110000)).status).toBe(400);
+    const grande = await enviar(5 * 1024 * 1024);
+    expect(grande.status).toBe(413);
+    expect(grande.body).toMatchObject({ error: { codigo: 'cuerpo_demasiado_grande' } });
+    const leer = () => request(app).get('/api/v1/sync/cambios?version_contrato=1')
+      .set('Authorization', auth(identidad.token));
+    const { siguiente_cursor: cursor } = (await leer()).body as { siguiente_cursor: string };
+    for (const sufijo of ['.extra', '=']) {
+      const respuesta = await leer().query({ desde: cursor + sufijo });
+      expect(respuesta.status).toBe(400);
+      expect(respuesta.body).toMatchObject({ error: { codigo: 'cursor_invalido' } });
+    }
+    expect((await leer().query({ limite: 501 })).body).toMatchObject({ error: { codigo: 'datos_invalidos' } });
+    expect((await leer()).status).toBe(200);
+  });
+
+  test('RF-49: push y cambios comparten límite por IP y devuelven Retry-After', async () => {
+    const app = crearApp();
+    for (let i = 0; i < 100; i++) {
+      await request(app).get('/api/v1/sync/cambios?version_contrato=1').expect(401);
+    }
+    const limite = await request(app).post('/api/v1/sync/push').expect(429);
+    expect(limite.body).toMatchObject({ error: { codigo: 'limite_solicitudes' } });
+    expect(Number(limite.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  test('RF-48: un rechazo histórico sigue siendo definitivo aunque llegue el cliente', async () => {
+    const identidad = await crearIdentidad();
+    const clienteId = randomUUID();
+    const venta = operacionVenta(clienteId);
+    const original = {
+      id_operacion: venta.id_operacion, resultado: 'rechazada', resultado_original: null,
+      codigo: 'registro_inexistente', motivo: 'El cliente no está disponible',
+      comprobante_definitivo: null, revisar: false, registros: null, diferencias: [],
+    };
+    await OperacionSync.create({
+      idOperacion: venta.id_operacion, usuarioId: identidad.usuarioId,
+      dispositivoId: identidad.dispositivoId, tipo: venta.tipo, entidadId: venta.entidad_id,
+      fechaRecibida: new Date(), resultado: 'rechazada', respuesta: original,
+    });
+    await Cliente.create({
+      id: clienteId, usuarioId: identidad.usuarioId, nombre: 'Prueba', telefono: '+593991234567',
+    });
+    expect(resultados(await push(identidad, [venta]))[0]).toEqual({
+      ...original, resultado: 'duplicada', resultado_original: 'rechazada',
+    });
+    expect(await Venta.count({ where: { id: venta.entidad_id } })).toBe(0);
+    const corregida = { ...venta, id_operacion: randomUUID() };
+    expect(resultados(await push(identidad, [corregida]))[0]?.resultado).toBe('aceptada');
+  });
+
+  test('RF-48/49: dependencias tardías conservan UUID y solo se aplican una vez', async () => {
+    const identidad = await crearIdentidad();
+    const cliente = {
+      tipo: 'cliente.crear', id_operacion: randomUUID(), entidad_id: randomUUID(),
+      creado_en: new Date().toISOString(), datos: { nombre: 'Prueba', telefono: '+593991234567' },
+    };
+    const venta = operacionVenta(cliente.entidad_id);
+    const abono = operacionAbono(venta.entidad_id, 1000);
+    const lote = [cliente, venta, abono];
+    const temprano = resultados(await push(identidad, [abono, venta]));
+    expect(temprano).toHaveLength(2);
+    for (const fila of temprano) {
+      expect(fila).toMatchObject({
+        resultado: 'reintentar', codigo: 'dependencia_pendiente', resultado_original: null,
+        registros: null, revisar: false, diferencias: [], comprobante_definitivo: null,
+      });
+    }
+    expect(await OperacionSync.count({ where: { usuarioId: identidad.usuarioId } })).toBe(0);
+    const aceptadas = resultados(await push(identidad, lote));
+    expect(aceptadas.map((r) => r.resultado)).toEqual(['aceptada', 'aceptada', 'aceptada']);
+    expect(resultados(await push(identidad, lote))).toEqual(
+      aceptadas.map((r) => ({ ...r, resultado: 'duplicada', resultado_original: 'aceptada' })),
+    );
+    expect(await Abono.count({ where: { ventaId: venta.entidad_id } })).toBe(1);
+    expect(await AbonoCuota.count({ where: { ventaId: venta.entidad_id } })).toBe(1);
+  });
+
   test('RF-24 CA6: el job horario vence cuotas y venta sin requerir un abono', async () => {
     const identidad = await crearIdentidad();
     const venta = await prepararVenta(identidad, {
@@ -292,6 +392,27 @@ describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
     const ventaActualizada = await Venta.findByPk(venta.entidad_id);
     expect(cuotas.map(({ estado }) => estado)).toEqual(['vencida', 'pendiente']);
     expect(ventaActualizada?.estado).toBe('vencida');
+  });
+
+  test('RF-12/RF-13 y RF-21 CA3: el job conserva las cuotas de una venta anulada', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const ventaId = venta.entidad_id;
+    await baseDatos.query(
+      "UPDATE ventas SET estado = 'anulada', motivo_anulacion = 'Prueba de historial' WHERE id = :ventaId",
+      { replacements: { ventaId } },
+    );
+    // Simula el paso del vencimiento después de anular, sin depender del reloj de la prueba.
+    const where = { ventaId, numero: 1 };
+    await Cuota.update({ fechaVencimiento: '2000-01-01', estado: 'pendiente' }, { where });
+    const antes = await Cuota.findOne({ where, rejectOnEmpty: true });
+
+    await actualizarVencimientos();
+
+    const despues = await Cuota.findOne({ where, rejectOnEmpty: true });
+    expect(despues.estado).toBe('pendiente');
+    expect(despues.actualizadoEn).toEqual(antes.actualizadoEn);
+    expect((await Venta.findByPk(ventaId))?.estado).toBe('anulada');
   });
 
   test('RF-24 CA4: pago total cancela recordatorios pendientes de todas las cuotas', async () => {
@@ -345,13 +466,13 @@ describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
     expect(await OperacionSync.count({ where: { idOperacion: abono.id_operacion } })).toBe(1);
   });
 
-  test('RF-22 CA1 y RF-05: venta ajena se oculta como inexistente y no registra el abono', async () => {
+  test('RF-22 CA1 y RF-05: venta ajena recibe la misma respuesta recuperable sin revelar datos', async () => {
     const propietario = await crearIdentidad();
     const ajeno = await crearIdentidad();
     const venta = await prepararVenta(propietario);
     const abono = operacionAbono(venta.entidad_id, 1000);
     const obtenido = resultados(await push(ajeno, [abono]))[0];
-    expect(obtenido).toMatchObject({ resultado: 'rechazada', codigo: 'registro_inexistente', registros: null });
+    expect(obtenido).toMatchObject({ resultado: 'reintentar', codigo: 'dependencia_pendiente', registros: null });
     expect(JSON.stringify(obtenido)).not.toContain(propietario.usuarioId);
     expect(await Abono.count({ where: { id: abono.entidad_id } })).toBe(0);
   });
