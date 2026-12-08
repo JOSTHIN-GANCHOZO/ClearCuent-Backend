@@ -25,13 +25,19 @@ export const actualizarVencimientos = async (): Promise<void> => {
   for (const usuario of usuarios) {
     const hoy = fechaActualEnZona(usuario.zonaHoraria);
     await obtenerBaseDatos().transaction(async (transaction) => {
+      // RF-12/RF-13 y RF-21 CA3: las cuotas heredan la anulación y conservan su historial.
       await obtenerBaseDatos().query(
         `UPDATE cuotas
          SET estado = 'vencida', actualizado_en = CURRENT_TIMESTAMP
          WHERE usuario_id = :usuarioId
            AND fecha_vencimiento < CAST(:hoy AS date)
            AND monto_pagado < monto
-           AND estado <> 'vencida'`,
+           AND estado <> 'vencida'
+           AND EXISTS (
+             SELECT 1 FROM ventas v
+             WHERE v.id = cuotas.venta_id AND v.usuario_id = cuotas.usuario_id
+               AND v.estado <> 'anulada'
+           )`,
         { replacements: { usuarioId: usuario.id, hoy }, transaction },
       );
       await obtenerBaseDatos().query(
