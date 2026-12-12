@@ -17,7 +17,8 @@ import { crearSyncRouter } from './routes/sync.routes.js';
 export const crearApp = (): express.Express => {
   const app = express();
   app.disable('x-powered-by');
-  if (esProduccion()) {
+  // D-11/Cloudflare Tunnel: detrás de proxy (producción o túnel local) se confía en 1 salto.
+  if (esProduccion() || process.env.TRUST_PROXY !== '0') {
     app.set('trust proxy', 1);
   }
   app.use(helmet());
