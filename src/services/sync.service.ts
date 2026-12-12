@@ -1051,7 +1051,16 @@ export const pushClientes = async (
   return { resultados };
 };
 
-type TipoEntidadCambio = 'clientes' | 'ventas' | 'items' | 'cuotas' | 'abonos' | 'abonos_cuotas' | 'egresos';
+type TipoEntidadCambio =
+  | 'clientes'
+  | 'ventas'
+  | 'items'
+  | 'cuotas'
+  | 'abonos'
+  | 'abonos_cuotas'
+  | 'egresos'
+  | 'recordatorios'
+  | 'config_recordatorios';
 type UltimaTerna = { actualizadoEn: string; tipoEntidad: TipoEntidadCambio; id: string };
 type Cursor = {
   version: 1;
@@ -1182,6 +1191,23 @@ export const obtenerCambiosClientes = async (
            'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
        FROM egresos WHERE usuario_id=:usuarioId
+       UNION ALL
+       SELECT id, actualizado_en, 'recordatorios', 8,
+         jsonb_build_object('id',id,'usuario_id',usuario_id,'cuota_id',cuota_id,
+           'fecha_envio',to_char(fecha_envio AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+           'canal',canal,'estado',estado,
+           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+       FROM recordatorios WHERE usuario_id=:usuarioId
+       UNION ALL
+       SELECT id, actualizado_en, 'config_recordatorios', 9,
+         jsonb_build_object('id',id,'usuario_id',usuario_id,'dias_antes',dias_antes,
+           'aviso_dia_vencimiento',aviso_dia_vencimiento,'frecuencia_mora',frecuencia_mora,
+           'max_recordatorios',max_recordatorios,'hora_envio',to_char(hora_envio, 'HH24:MI'),
+           'plantilla_mensaje',plantilla_mensaje,
+           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+       FROM config_recordatorios WHERE usuario_id=:usuarioId
      )
      SELECT id, tipo_entidad, to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}) AS actualizado_en, registro
      FROM cambios
@@ -1191,7 +1217,8 @@ export const obtenerCambiosClientes = async (
            ? `AND (actualizado_en, orden, id) > (
          CAST(:ultimoActualizado AS timestamptz),
          CASE :ultimoTipo WHEN 'clientes' THEN 1 WHEN 'ventas' THEN 2 WHEN 'items' THEN 3
-           WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 WHEN 'abonos_cuotas' THEN 6 ELSE 7 END,
+           WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 WHEN 'abonos_cuotas' THEN 6
+           WHEN 'egresos' THEN 7 WHEN 'recordatorios' THEN 8 ELSE 9 END,
          CAST(:ultimoId AS uuid))`
            : ''
        }
@@ -1242,8 +1269,12 @@ export const obtenerCambiosClientes = async (
       egresos: pagina
         .filter((fila) => fila.tipo_entidad === 'egresos')
         .map((fila) => fila.registro),
-      recordatorios: [],
-      configuracion_recordatorios: [],
+      recordatorios: pagina
+        .filter((fila) => fila.tipo_entidad === 'recordatorios')
+        .map((fila) => fila.registro),
+      configuracion_recordatorios: pagina
+        .filter((fila) => fila.tipo_entidad === 'config_recordatorios')
+        .map((fila) => fila.registro),
     },
     siguiente_cursor: firmarCursor(siguiente),
     hay_mas: hayMas,

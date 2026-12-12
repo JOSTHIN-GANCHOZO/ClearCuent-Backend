@@ -7,8 +7,11 @@ import { exigirHttps } from './middleware/https.middleware.js';
 import { crearLimiteGlobal } from './middleware/rateLimit.middleware.js';
 import { crearAuthRouter } from './routes/auth.routes.js';
 import { crearClientesRouter } from './routes/clientes.routes.js';
+import { crearConfigRecordatoriosRouter } from './routes/configRecordatorios.routes.js';
 import { crearCuentasCobroRouter } from './routes/cuentasCobro.routes.js';
+import { crearCuotasRouter } from './routes/cuotas.routes.js';
 import { crearEgresosRouter } from './routes/egresos.routes.js';
+import { crearRecordatoriosRouter } from './routes/recordatorios.routes.js';
 import { crearSyncRouter } from './routes/sync.routes.js';
 
 export const crearApp = (): express.Express => {
@@ -26,6 +29,9 @@ export const crearApp = (): express.Express => {
   app.use('/api/v1/clientes', crearClientesRouter());
   app.use('/api/v1/cuentas-cobro', crearCuentasCobroRouter());
   app.use('/api/v1/egresos', crearEgresosRouter());
+  app.use('/api/v1/config-recordatorios', crearConfigRecordatoriosRouter());
+  app.use('/api/v1/cuotas', crearCuotasRouter());
+  app.use('/api/v1/recordatorios', crearRecordatoriosRouter());
   app.use(manejarErrores);
   return app;
 };
