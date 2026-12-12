@@ -9,6 +9,7 @@ import { inicializarOperacionSync } from './operacionSync.model.js';
 import { inicializarAbono } from './abono.model.js';
 import { inicializarAbonoCuota } from './abonoCuota.model.js';
 import { inicializarCuota } from './cuota.model.js';
+import { inicializarEgreso } from './egreso.model.js';
 import { inicializarVenta } from './venta.model.js';
 import { inicializarVentaItem } from './ventaItem.model.js';
 import { inicializarSesion } from './sesion.model.js';
@@ -30,6 +31,7 @@ export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarCuota(sequelize);
   inicializarAbono(sequelize);
   inicializarAbonoCuota(sequelize);
+  inicializarEgreso(sequelize);
 };
 
 export { CodigoRecuperacion } from './codigoRecuperacion.model.js';
@@ -41,6 +43,7 @@ export { OperacionSync } from './operacionSync.model.js';
 export { Abono } from './abono.model.js';
 export { AbonoCuota } from './abonoCuota.model.js';
 export { Cuota } from './cuota.model.js';
+export { Egreso } from './egreso.model.js';
 export { Venta } from './venta.model.js';
 export { VentaItem } from './ventaItem.model.js';
 export { Sesion } from './sesion.model.js';

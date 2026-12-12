@@ -131,6 +131,37 @@ const operacionAbonoSchema = z
   })
   .strict();
 
+const operacionEgresoCrearSchema = z
+  .object({
+    id_operacion: z.string().uuid(),
+    tipo: z.literal('egreso.crear'),
+    entidad_id: z.string().uuid(),
+    creado_en: z.string().datetime({ offset: true }),
+    datos: z
+      .object({
+        tipo: z.enum(['gasto', 'inversion']),
+        concepto: z.string().trim().min(1).max(160),
+        monto: enteroPositivo,
+        fecha: fechaNegocioSchema,
+      })
+      .strict(),
+  })
+  .strict();
+
+const operacionEgresoAnularSchema = z
+  .object({
+    id_operacion: z.string().uuid(),
+    tipo: z.literal('egreso.anular'),
+    entidad_id: z.string().uuid(),
+    creado_en: z.string().datetime({ offset: true }),
+    datos: z
+      .object({
+        motivo: z.string().trim().min(1).max(500),
+      })
+      .strict(),
+  })
+  .strict();
+
 export const pushSyncSchema = z
   .object({
     version_contrato: z.literal(1),
@@ -144,6 +175,8 @@ export const pushSyncSchema = z
           operacionVentaCreditoSchema,
           operacionVentaContadoSchema,
           operacionAbonoSchema,
+          operacionEgresoCrearSchema,
+          operacionEgresoAnularSchema,
         ]),
       )
       .min(1)
