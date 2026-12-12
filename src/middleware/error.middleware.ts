@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 import { ErrorAuth } from '../services/auth.service.js';
 import { ErrorCliente } from '../services/clientes.service.js';
+import { ErrorEgreso } from '../services/egresos.service.js';
 
 const respuestasAuth = {
   credenciales_invalidas: {
@@ -98,6 +99,19 @@ export const manejarErrores = (
 
   if (error instanceof ErrorCliente) {
     res.status(404).json({ error: { codigo: error.codigo, mensaje: 'El cliente no está disponible', detalles: [] } });
+    return;
+  }
+
+  if (error instanceof ErrorEgreso) {
+    if (error.codigo === 'egreso_anulado') {
+      res.status(409).json({
+        error: { codigo: error.codigo, mensaje: 'No se puede editar un egreso anulado', detalles: [] },
+      });
+      return;
+    }
+    res.status(404).json({
+      error: { codigo: error.codigo, mensaje: 'El egreso no está disponible', detalles: [] },
+    });
     return;
   }
 

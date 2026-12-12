@@ -9,6 +9,7 @@ import {
   AbonoCuota,
   Cliente,
   Cuota,
+  Egreso,
   OperacionSync,
   Usuario,
   Venta,
@@ -17,6 +18,7 @@ import {
 import type { PushSyncEntrada } from '../schemas/sync.schema.js';
 import { calcularCronogramaCuotas } from '../utils/cronogramaCuotas.js';
 import { serializarCliente } from './clientes.service.js';
+import { serializarEgreso } from './egresos.service.js';
 
 type ResultadoOperacion = {
   id_operacion: string;
@@ -793,6 +795,126 @@ const procesarOperacion = async (
     };
   }
 
+  if (operacion.tipo === 'egreso.crear') {
+    const yaExisteEgreso = await Egreso.findByPk(operacion.entidad_id, { transaction });
+    let respuesta: ResultadoOperacion;
+    if (yaExisteEgreso) {
+      respuesta =
+        yaExisteEgreso.usuarioId === usuarioId
+          ? resultadoRechazado(
+              operacion.id_operacion,
+              'datos_invalidos',
+              'El identificador del egreso ya está en uso',
+            )
+          : resultadoRechazado(
+              operacion.id_operacion,
+              'registro_inexistente',
+              'El egreso no está disponible',
+            );
+    } else {
+      const ahora = new Date();
+      const egreso = await Egreso.create(
+        {
+          id: operacion.entidad_id,
+          usuarioId,
+          tipo: operacion.datos.tipo,
+          concepto: operacion.datos.concepto,
+          monto: operacion.datos.monto,
+          fecha: operacion.datos.fecha,
+          estado: 'vigente',
+          motivoAnulacion: null,
+          creadoEn: ahora,
+          actualizadoEn: ahora,
+        },
+        { transaction },
+      );
+      respuesta = {
+        id_operacion: operacion.id_operacion,
+        resultado: 'aceptada',
+        resultado_original: null,
+        codigo: null,
+        motivo: null,
+        comprobante_definitivo: null,
+        revisar: false,
+        registros: { egreso: serializarEgreso(egreso) },
+        diferencias: [],
+      };
+    }
+    await OperacionSync.create(
+      {
+        idOperacion: operacion.id_operacion,
+        usuarioId,
+        dispositivoId,
+        tipo: operacion.tipo,
+        entidadId: operacion.entidad_id,
+        fechaRecibida: new Date(),
+        resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
+        respuesta,
+      },
+      { transaction },
+    );
+    return respuesta;
+  }
+
+  if (operacion.tipo === 'egreso.anular') {
+    const egreso = await Egreso.findOne({
+      where: { id: operacion.entidad_id, usuarioId },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    let respuesta: ResultadoOperacion;
+    if (!egreso) {
+      respuesta = resultadoRechazado(
+        operacion.id_operacion,
+        'registro_inexistente',
+        'El egreso no está disponible',
+      );
+    } else if (egreso.estado === 'anulado') {
+      respuesta = {
+        id_operacion: operacion.id_operacion,
+        resultado: 'aceptada',
+        resultado_original: null,
+        codigo: 'ya_anulada',
+        motivo: null,
+        comprobante_definitivo: null,
+        revisar: false,
+        registros: { egreso: serializarEgreso(egreso) },
+        diferencias: [],
+      };
+    } else {
+      const ahora = new Date();
+      egreso.estado = 'anulado';
+      egreso.motivoAnulacion = operacion.datos.motivo;
+      egreso.actualizadoEn = ahora;
+      await egreso.save({ transaction });
+      respuesta = {
+        id_operacion: operacion.id_operacion,
+        resultado: 'aceptada',
+        resultado_original: null,
+        codigo: null,
+        motivo: null,
+        comprobante_definitivo: null,
+        revisar: false,
+        registros: { egreso: serializarEgreso(egreso) },
+        diferencias: [],
+      };
+    }
+    await OperacionSync.create(
+      {
+        idOperacion: operacion.id_operacion,
+        usuarioId,
+        dispositivoId,
+        tipo: operacion.tipo,
+        entidadId: operacion.entidad_id,
+        fechaRecibida: new Date(),
+        resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
+        respuesta,
+      },
+      { transaction },
+    );
+    return respuesta;
+  }
+
   if (operacion.tipo === 'venta.crear') {
     // RF-16/RF-17: se despacha por modalidad conservando el flujo de crédito.
     const base = { id_operacion: operacion.id_operacion, entidad_id: operacion.entidad_id };
@@ -929,7 +1051,7 @@ export const pushClientes = async (
   return { resultados };
 };
 
-type TipoEntidadCambio = 'clientes' | 'ventas' | 'items' | 'cuotas' | 'abonos' | 'abonos_cuotas';
+type TipoEntidadCambio = 'clientes' | 'ventas' | 'items' | 'cuotas' | 'abonos' | 'abonos_cuotas' | 'egresos';
 type UltimaTerna = { actualizadoEn: string; tipoEntidad: TipoEntidadCambio; id: string };
 type Cursor = {
   version: 1;
@@ -1053,6 +1175,13 @@ export const obtenerCambiosClientes = async (
            'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
        FROM abonos_cuotas WHERE usuario_id=:usuarioId
+       UNION ALL
+       SELECT id, actualizado_en, 'egresos', 7,
+         jsonb_build_object('id',id,'usuario_id',usuario_id,'tipo',tipo,'concepto',concepto,
+           'monto',monto,'fecha',fecha,'estado',estado,'motivo_anulacion',motivo_anulacion,
+           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+       FROM egresos WHERE usuario_id=:usuarioId
      )
      SELECT id, tipo_entidad, to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}) AS actualizado_en, registro
      FROM cambios
@@ -1062,7 +1191,7 @@ export const obtenerCambiosClientes = async (
            ? `AND (actualizado_en, orden, id) > (
          CAST(:ultimoActualizado AS timestamptz),
          CASE :ultimoTipo WHEN 'clientes' THEN 1 WHEN 'ventas' THEN 2 WHEN 'items' THEN 3
-           WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 ELSE 6 END,
+           WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 WHEN 'abonos_cuotas' THEN 6 ELSE 7 END,
          CAST(:ultimoId AS uuid))`
            : ''
        }
@@ -1110,7 +1239,9 @@ export const obtenerCambiosClientes = async (
       abonos_cuotas: pagina
         .filter((fila) => fila.tipo_entidad === 'abonos_cuotas')
         .map((fila) => fila.registro),
-      egresos: [],
+      egresos: pagina
+        .filter((fila) => fila.tipo_entidad === 'egresos')
+        .map((fila) => fila.registro),
       recordatorios: [],
       configuracion_recordatorios: [],
     },
