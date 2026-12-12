@@ -565,6 +565,344 @@ const serializarCuota = (cuota: Cuota) => ({
   actualizado_en: cuota.actualizadoEn.toISOString(),
 });
 
+const serializarVenta = (venta: Venta) => ({
+  id: venta.id,
+  usuario_id: venta.usuarioId,
+  cliente_id: venta.clienteId,
+  modalidad: venta.modalidad,
+  total: Number(venta.total),
+  fecha: venta.fecha,
+  numero_cuotas: venta.numeroCuotas,
+  frecuencia: venta.frecuencia,
+  estado: venta.estado,
+  motivo_anulacion: venta.motivoAnulacion,
+  revisar: venta.revisar,
+  codigo_comprobante: venta.codigoComprobante,
+  codigo_provisional: venta.codigoProvisional,
+  creado_en: venta.creadoEn.toISOString(),
+  actualizado_en: venta.actualizadoEn.toISOString(),
+});
+
+const serializarAbono = (abono: Abono) => ({
+  id: abono.id,
+  usuario_id: abono.usuarioId,
+  venta_id: abono.ventaId,
+  monto: Number(abono.monto),
+  fecha: abono.fecha,
+  metodo_pago: abono.metodoPago,
+  referencia: abono.referencia,
+  tipo: abono.tipo,
+  revisar: abono.revisar,
+  codigo_comprobante: abono.codigoComprobante,
+  codigo_provisional: abono.codigoProvisional,
+  estado: abono.estado,
+  motivo_anulacion: abono.motivoAnulacion,
+  creado_en: abono.creadoEn.toISOString(),
+  actualizado_en: abono.actualizadoEn.toISOString(),
+});
+
+const serializarAbonoCuota = (aplicacion: AbonoCuota) => ({
+  id: aplicacion.id,
+  usuario_id: aplicacion.usuarioId,
+  venta_id: aplicacion.ventaId,
+  abono_id: aplicacion.abonoId,
+  cuota_id: aplicacion.cuotaId,
+  monto_aplicado: Number(aplicacion.montoAplicado),
+  creado_en: aplicacion.creadoEn.toISOString(),
+  actualizado_en: aplicacion.actualizadoEn.toISOString(),
+});
+
+const obtenerRecordatoriosPorCuotas = async (
+  usuarioId: string,
+  cuotaIds: string[],
+  transaction: Transaction,
+) => {
+  if (cuotaIds.length === 0) return [];
+  return obtenerBaseDatos().query(
+    `SELECT id, usuario_id, cuota_id,
+       to_char(fecha_envio AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS fecha_envio,
+       canal, estado,
+       to_char(creado_en AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS creado_en,
+       to_char(actualizado_en AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS actualizado_en
+     FROM recordatorios WHERE usuario_id = :usuarioId AND cuota_id IN (:cuotaIds)`,
+    { replacements: { usuarioId, cuotaIds }, type: QueryTypes.SELECT, transaction },
+  );
+};
+
+// RF-21 CA1-CA5 / RF-44 CA3: anula una venta, sus abonos vigentes y cancela recordatorios.
+const procesarVentaAnular = async (
+  usuarioId: string,
+  operacion: Extract<PushSyncEntrada['operaciones'][number], { tipo: 'venta.anular' }>,
+  transaction: Transaction,
+): Promise<ResultadoOperacion> => {
+  const venta = await Venta.findOne({
+    where: { id: operacion.entidad_id, usuarioId },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  if (!venta) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'registro_inexistente',
+      'La venta no está disponible',
+    );
+  }
+
+  const cuotas = await Cuota.findAll({
+    where: { ventaId: venta.id, usuarioId },
+    order: [
+      ['numero', 'ASC'],
+      ['id', 'ASC'],
+    ],
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  const abonos = await Abono.findAll({
+    where: { ventaId: venta.id, usuarioId },
+    order: [['creadoEn', 'ASC']],
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  const cuotaIds = cuotas.map((c) => c.id);
+
+  if (venta.estado === 'anulada') {
+    const recordatorios = await obtenerRecordatoriosPorCuotas(usuarioId, cuotaIds, transaction);
+    return {
+      id_operacion: operacion.id_operacion,
+      resultado: 'aceptada',
+      resultado_original: null,
+      codigo: 'ya_anulada',
+      motivo: null,
+      comprobante_definitivo: null,
+      revisar: false,
+      registros: {
+        venta: serializarVenta(venta),
+        cuotas: cuotas.map(serializarCuota),
+        abonos: abonos.map(serializarAbono),
+        recordatorios,
+      },
+      diferencias: [],
+    };
+  }
+
+  const ahora = new Date();
+  venta.estado = 'anulada';
+  venta.motivoAnulacion = operacion.datos.motivo;
+  venta.actualizadoEn = ahora;
+  await venta.save({ transaction });
+
+  for (const abono of abonos) {
+    if (abono.estado === 'vigente') {
+      abono.estado = 'anulado';
+      abono.motivoAnulacion = operacion.datos.motivo;
+      abono.actualizadoEn = ahora;
+      await abono.save({ transaction });
+    }
+  }
+
+  if (cuotaIds.length > 0) {
+    await obtenerBaseDatos().query(
+      `UPDATE recordatorios SET estado='cancelado', actualizado_en=:ahora
+       WHERE usuario_id=:usuarioId AND estado='pendiente' AND cuota_id IN (:cuotaIds)`,
+      { replacements: { ahora, usuarioId, cuotaIds }, transaction },
+    );
+  }
+
+  const recordatorios = await obtenerRecordatoriosPorCuotas(usuarioId, cuotaIds, transaction);
+
+  return {
+    id_operacion: operacion.id_operacion,
+    resultado: 'aceptada',
+    resultado_original: null,
+    codigo: null,
+    motivo: null,
+    comprobante_definitivo: null,
+    revisar: false,
+    registros: {
+      venta: serializarVenta(venta),
+      cuotas: cuotas.map(serializarCuota),
+      abonos: abonos.map(serializarAbono),
+      recordatorios,
+    },
+    diferencias: [],
+  };
+};
+
+// RF-27 CA1-CA5 / RN 5.3.6: anula un abono tipo «abono» y recalcula cuotas y saldo.
+const procesarAbonoAnular = async (
+  usuarioId: string,
+  operacion: Extract<PushSyncEntrada['operaciones'][number], { tipo: 'abono.anular' }>,
+  transaction: Transaction,
+): Promise<ResultadoOperacion> => {
+  const abono = await Abono.findOne({
+    where: { id: operacion.entidad_id, usuarioId },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  if (!abono) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'registro_inexistente',
+      'El abono no está disponible',
+    );
+  }
+  if (abono.tipo !== 'abono') {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'abono_no_anulable',
+      'Solo se pueden anular abonos a cuotas',
+    );
+  }
+
+  const venta = await Venta.findOne({
+    where: { id: abono.ventaId, usuarioId },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  if (!venta) {
+    return resultadoRechazado(
+      operacion.id_operacion,
+      'registro_inexistente',
+      'La venta no está disponible',
+    );
+  }
+
+  const cuotas = await Cuota.findAll({
+    where: { ventaId: venta.id, usuarioId },
+    order: [
+      ['numero', 'ASC'],
+      ['id', 'ASC'],
+    ],
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+
+  if (abono.estado === 'anulado') {
+    const aplicacionesExistentes = await AbonoCuota.findAll({
+      where: { ventaId: venta.id, usuarioId },
+      transaction,
+    });
+    return {
+      id_operacion: operacion.id_operacion,
+      resultado: 'aceptada',
+      resultado_original: null,
+      codigo: 'ya_anulada',
+      motivo: null,
+      comprobante_definitivo: null,
+      revisar: false,
+      registros: {
+        abono: serializarAbono(abono),
+        venta: serializarVenta(venta),
+        cuotas: cuotas.map(serializarCuota),
+        abonos_cuotas: aplicacionesExistentes.map(serializarAbonoCuota),
+      },
+      diferencias: [],
+    };
+  }
+
+  if (venta.estado === 'anulada') {
+    return resultadoRechazado(operacion.id_operacion, 'venta_anulada', 'La venta está anulada');
+  }
+
+  const ahora = new Date();
+  abono.estado = 'anulado';
+  abono.motivoAnulacion = operacion.datos.motivo;
+  abono.actualizadoEn = ahora;
+  await abono.save({ transaction });
+
+  await AbonoCuota.destroy({ where: { ventaId: venta.id, usuarioId }, transaction });
+
+  const abonosVigentes = await Abono.findAll({
+    where: { ventaId: venta.id, usuarioId, estado: 'vigente' },
+    order: [
+      ['creadoEn', 'ASC'],
+      ['id', 'ASC'],
+    ],
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+
+  for (const cuota of cuotas) {
+    cuota.montoPagado = 0;
+  }
+
+  const nuevasAplicaciones: AbonoCuota[] = [];
+  for (const vigente of abonosVigentes) {
+    let restante = Number(vigente.monto);
+    for (const cuota of cuotas) {
+      const pendiente = Number(cuota.monto) - Number(cuota.montoPagado);
+      if (pendiente <= 0 || restante <= 0) continue;
+      const montoAplicado = Math.min(pendiente, restante);
+      nuevasAplicaciones.push(
+        await AbonoCuota.create(
+          {
+            id: randomUUID(),
+            usuarioId,
+            ventaId: venta.id,
+            abonoId: vigente.id,
+            cuotaId: cuota.id,
+            montoAplicado,
+            creadoEn: ahora,
+            actualizadoEn: ahora,
+          },
+          { transaction },
+        ),
+      );
+      cuota.montoPagado = Number(cuota.montoPagado) + montoAplicado;
+      restante -= montoAplicado;
+    }
+  }
+
+  const usuario = await Usuario.findByPk(usuarioId, { transaction });
+  if (!usuario) throw new Error('usuario_no_disponible');
+  const hoy = fechaActualEnZona(usuario.zonaHoraria);
+
+  for (const cuota of cuotas) {
+    cuota.estado =
+      Number(cuota.montoPagado) >= Number(cuota.monto)
+        ? 'pagada'
+        : cuota.fechaVencimiento < hoy
+          ? 'vencida'
+          : Number(cuota.montoPagado) > 0
+            ? 'parcial'
+            : 'pendiente';
+    cuota.actualizadoEn = ahora;
+    await cuota.save({ transaction });
+  }
+
+  const totalPagado = abonosVigentes.reduce((s, a) => s + Number(a.monto), 0);
+  const saldoFinal = Math.max(0, Number(venta.total) - totalPagado);
+  const hayVencida = cuotas.some((cuota) => cuota.estado === 'vencida');
+  venta.estado =
+    saldoFinal === 0
+      ? 'pagada'
+      : hayVencida
+        ? 'vencida'
+        : totalPagado > 0
+          ? 'abonada'
+          : 'pendiente';
+  venta.revisar = totalPagado > Number(venta.total);
+  venta.actualizadoEn = ahora;
+  await venta.save({ transaction });
+
+  return {
+    id_operacion: operacion.id_operacion,
+    resultado: 'aceptada',
+    resultado_original: null,
+    codigo: null,
+    motivo: null,
+    comprobante_definitivo: null,
+    revisar: false,
+    registros: {
+      abono: serializarAbono(abono),
+      venta: serializarVenta(venta),
+      cuotas: cuotas.map(serializarCuota),
+      abonos_cuotas: nuevasAplicaciones.map(serializarAbonoCuota),
+    },
+    diferencias: [],
+  };
+};
+
 const procesarAbono = async (
   usuarioId: string,
   operacion: Extract<PushSyncEntrada['operaciones'][number], { tipo: 'abono.crear' }>,
@@ -950,6 +1288,42 @@ const procesarOperacion = async (
   if (operacion.tipo === 'abono.crear') {
     const respuesta = await procesarAbono(usuarioId, operacion, transaction);
     if (respuesta.resultado === 'reintentar') return respuesta;
+    await OperacionSync.create(
+      {
+        idOperacion: operacion.id_operacion,
+        usuarioId,
+        dispositivoId,
+        tipo: operacion.tipo,
+        entidadId: operacion.entidad_id,
+        fechaRecibida: new Date(),
+        resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
+        respuesta,
+      },
+      { transaction },
+    );
+    return respuesta;
+  }
+
+  if (operacion.tipo === 'venta.anular') {
+    const respuesta = await procesarVentaAnular(usuarioId, operacion, transaction);
+    await OperacionSync.create(
+      {
+        idOperacion: operacion.id_operacion,
+        usuarioId,
+        dispositivoId,
+        tipo: operacion.tipo,
+        entidadId: operacion.entidad_id,
+        fechaRecibida: new Date(),
+        resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
+        respuesta,
+      },
+      { transaction },
+    );
+    return respuesta;
+  }
+
+  if (operacion.tipo === 'abono.anular') {
+    const respuesta = await procesarAbonoAnular(usuarioId, operacion, transaction);
     await OperacionSync.create(
       {
         idOperacion: operacion.id_operacion,

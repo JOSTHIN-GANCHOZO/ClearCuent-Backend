@@ -10,7 +10,9 @@ export class Venta extends Model {
   declare numeroCuotas: number | null;
   declare frecuencia: 'semanal' | 'quincenal' | 'mensual' | null;
   declare estado: 'pagada' | 'abonada' | 'pendiente' | 'vencida' | 'anulada';
+  declare motivoAnulacion: string | null;
   declare revisar: boolean;
+  declare codigoComprobante: string | null;
   declare codigoProvisional: string | null;
   declare creadoEn: Date;
   declare actualizadoEn: Date;
@@ -30,7 +32,13 @@ export const inicializarVenta = (sequelize: Sequelize): typeof Venta => {
       numeroCuotas: { type: DataTypes.SMALLINT, allowNull: true, field: 'numero_cuotas' },
       frecuencia: { type: DataTypes.STRING(10), allowNull: true },
       estado: { type: DataTypes.STRING(10), allowNull: false },
+      motivoAnulacion: { type: DataTypes.STRING(500), allowNull: true, field: 'motivo_anulacion' },
       revisar: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+      codigoComprobante: {
+        type: DataTypes.STRING(6),
+        allowNull: true,
+        field: 'codigo_comprobante',
+      },
       codigoProvisional: {
         type: DataTypes.STRING(8),
         allowNull: true,

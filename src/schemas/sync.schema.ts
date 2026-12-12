@@ -162,6 +162,34 @@ const operacionEgresoAnularSchema = z
   })
   .strict();
 
+const operacionVentaAnularSchema = z
+  .object({
+    id_operacion: z.string().uuid(),
+    tipo: z.literal('venta.anular'),
+    entidad_id: z.string().uuid(),
+    creado_en: z.string().datetime({ offset: true }),
+    datos: z
+      .object({
+        motivo: z.string().trim().min(1).max(500),
+      })
+      .strict(),
+  })
+  .strict();
+
+const operacionAbonoAnularSchema = z
+  .object({
+    id_operacion: z.string().uuid(),
+    tipo: z.literal('abono.anular'),
+    entidad_id: z.string().uuid(),
+    creado_en: z.string().datetime({ offset: true }),
+    datos: z
+      .object({
+        motivo: z.string().trim().min(1).max(500),
+      })
+      .strict(),
+  })
+  .strict();
+
 export const pushSyncSchema = z
   .object({
     version_contrato: z.literal(1),
@@ -177,6 +205,8 @@ export const pushSyncSchema = z
           operacionAbonoSchema,
           operacionEgresoCrearSchema,
           operacionEgresoAnularSchema,
+          operacionVentaAnularSchema,
+          operacionAbonoAnularSchema,
         ]),
       )
       .min(1)
