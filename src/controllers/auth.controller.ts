@@ -3,6 +3,8 @@ import type { ZodError } from 'zod';
 
 import { obtenerIdentidadAcceso } from '../middleware/auth.middleware.js';
 import {
+  editarPerfilSchema,
+  eliminarCuentaSchema,
   loginSchema,
   reautenticacionPerfilSchema,
   renovacionBodySchema,
@@ -21,6 +23,8 @@ import {
 import {
   autenticar,
   cerrarSesion as cerrarSesionServicio,
+  editarPerfil as editarPerfilServicio,
+  eliminarCuenta as eliminarCuentaServicio,
   ErrorAuth,
   reautenticarPerfil as reautenticarPerfilServicio,
   registrar,
@@ -295,6 +299,54 @@ export const renovar = async (req: Request, res: Response, next: NextFunction): 
   try {
     const datos = await renovarSesion(validacion.data);
     res.status(200).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const editarPerfil = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = editarPerfilSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+  try {
+    const usuario = await editarPerfilServicio(obtenerIdentidadAcceso(res), validacion.data);
+    res.status(200).json({ datos: { usuario } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const eliminarCuenta = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const validacion = eliminarCuentaSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Ingresa tu contraseña para confirmar',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+  try {
+    await eliminarCuentaServicio(obtenerIdentidadAcceso(res), validacion.data.contrasena);
+    res.status(204).send();
   } catch (error) {
     next(error);
   }

@@ -11,7 +11,8 @@ import {
   Usuario,
   VerificacionCorreo,
 } from '../models/index.js';
-import type { LoginEntrada, ReautenticacionPerfilEntrada } from '../schemas/auth.schema.js';
+import type { EditarPerfilEntrada, LoginEntrada, ReautenticacionPerfilEntrada } from '../schemas/auth.schema.js';
+import { enviarConfirmacionEliminacionCuenta } from './correo.service.js';
 import type { RegistroEntrada } from '../schemas/registro.schema.js';
 import { bloquearCorreo, obtenerAhoraSerializado } from '../utils/transacciones.js';
 import { crearHashComprobante, crearHmacCorreo } from '../utils/verificacionCorreo.js';
@@ -667,4 +668,67 @@ export const renovarSesion = async (tokenRenovacion: string): Promise<Renovacion
       accesoExpiraEn: acceso.accesoExpiraEn.toISOString(),
     };
   });
+};
+
+export const editarPerfil = async (
+  identidad: ClaimsTokenAcceso,
+  cambios: EditarPerfilEntrada,
+) => {
+  const usuario = await Usuario.findByPk(identidad.usuarioId);
+  if (usuario?.rol !== 'MERCHANT') throw new ErrorAuth('sesion_revocada');
+
+  await usuario.update({
+    ...(cambios.nombre !== undefined ? { nombre: cambios.nombre } : {}),
+    ...(cambios.negocio !== undefined ? { negocio: cambios.negocio } : {}),
+    ...(cambios.zona_horaria !== undefined ? { zonaHoraria: cambios.zona_horaria } : {}),
+  });
+
+  return {
+    id: usuario.id,
+    nombre: usuario.nombre,
+    negocio: usuario.negocio,
+    correo: usuario.correo,
+    rol: 'MERCHANT' as const,
+    zonaHoraria: usuario.zonaHoraria,
+  };
+};
+
+// RF-55 CA1-CA5: verifica contraseña, elimina cuenta y datos en cascada, y notifica por correo.
+export const eliminarCuenta = async (
+  identidad: ClaimsTokenAcceso,
+  contrasena: string,
+): Promise<void> => {
+  const correo = await obtenerBaseDatos().transaction(async (transaction) => {
+    const usuario = await Usuario.findByPk(identidad.usuarioId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (usuario?.rol !== 'MERCHANT') throw new ErrorAuth('sesion_revocada');
+
+    const valida = await argon2.verify(usuario.hashContrasena, contrasena);
+    if (!valida) throw new ErrorAuth('credenciales_invalidas');
+
+    const correoUsuario = usuario.correo;
+    // Esquema v1: operaciones_sync y dispositivos tienen FK diferida; se eliminan antes.
+    await obtenerBaseDatos().query(
+      'DELETE FROM operaciones_sync WHERE usuario_id = :usuarioId',
+      { replacements: { usuarioId: usuario.id }, transaction },
+    );
+    await Sesion.destroy({ where: { usuarioId: usuario.id }, transaction });
+    await Dispositivo.destroy({ where: { usuarioId: usuario.id }, transaction });
+    await IntentoAutenticacion.destroy({ where: { correo: correoUsuario }, transaction });
+    await obtenerBaseDatos().query(
+      'DELETE FROM codigos_recuperacion WHERE usuario_id = :usuarioId',
+      { replacements: { usuarioId: usuario.id }, transaction },
+    );
+    await obtenerBaseDatos().query(
+      'DELETE FROM verificaciones_correo WHERE correo = :correo',
+      { replacements: { correo: correoUsuario }, transaction },
+    );
+    await usuario.destroy({ transaction });
+    return correoUsuario;
+  });
+
+  // RF-55 CA5: envío no bloqueante si el SMTP no está configurado en entorno local.
+  void enviarConfirmacionEliminacionCuenta(correo).catch(() => undefined);
 };

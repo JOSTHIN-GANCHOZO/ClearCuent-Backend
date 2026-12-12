@@ -4,6 +4,8 @@ import {
   cerrarSesion,
   confirmarRecuperacion,
   confirmarVerificacion,
+  editarPerfil,
+  eliminarCuenta,
   login,
   reautenticarPerfil,
   renovar,
@@ -80,6 +82,21 @@ export const crearAuthRouter = (): Router => {
     exigirRol('MERCHANT'),
     exigirSesionAccesoActiva,
     actualizarTokenPush,
+  );
+  // Editar perfil (nombre, negocio, zona horaria) y eliminar cuenta (RF-55).
+  router.patch(
+    '/perfil',
+    autenticarTokenAcceso,
+    exigirRol('MERCHANT'),
+    exigirSesionAccesoActiva,
+    editarPerfil,
+  );
+  router.delete(
+    '/cuenta',
+    autenticarTokenAcceso,
+    exigirRol('MERCHANT'),
+    exigirSesionAccesoActiva,
+    eliminarCuenta,
   );
   return router;
 };

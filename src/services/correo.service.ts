@@ -50,3 +50,15 @@ export const enviarCodigoRecuperacion = async (correo: string, codigo: string): 
     html: `<p>Tu código de recuperación es <strong>${codigo}</strong>.</p><p>Vence en 15 minutos. Si no solicitaste este código, ignora este mensaje.</p>`,
   });
 };
+
+// RF-55 CA5: correo de confirmación de eliminación sin datos del negocio.
+export const enviarConfirmacionEliminacionCuenta = async (correo: string): Promise<void> => {
+  const { cliente, remitente } = obtenerTransporte();
+  await cliente.sendMail({
+    from: remitente,
+    to: correo,
+    subject: 'Tu cuenta de ClearCuent ha sido eliminada',
+    text: 'Confirmamos que tu cuenta y los datos asociados han sido eliminados de ClearCuent.',
+    html: '<p>Confirmamos que tu cuenta y los datos asociados han sido eliminados de ClearCuent.</p>',
+  });
+};
