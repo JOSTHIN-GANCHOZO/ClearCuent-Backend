@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { ErrorAuth } from '../services/auth.service.js';
 import { ErrorCliente } from '../services/clientes.service.js';
 import { ErrorEgreso } from '../services/egresos.service.js';
+import { ErrorRecordatorio } from '../services/recordatorios.service.js';
 
 const respuestasAuth = {
   credenciales_invalidas: {
@@ -111,6 +112,13 @@ export const manejarErrores = (
     }
     res.status(404).json({
       error: { codigo: error.codigo, mensaje: 'El egreso no está disponible', detalles: [] },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorRecordatorio) {
+    res.status(404).json({
+      error: { codigo: error.codigo, mensaje: 'La cuota no está disponible', detalles: [] },
     });
     return;
   }

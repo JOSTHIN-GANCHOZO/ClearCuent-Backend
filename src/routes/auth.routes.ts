@@ -12,6 +12,7 @@ import {
   solicitarVerificacion,
   solicitarRecuperacion,
 } from '../controllers/auth.controller.js';
+import { actualizarTokenPush } from '../controllers/configRecordatorios.controller.js';
 import {
   autenticarTokenAcceso,
   autenticarTokenAccesoLogout,
@@ -72,5 +73,13 @@ export const crearAuthRouter = (): Router => {
   router.post('/logout', autenticarTokenAccesoLogout, exigirRol('MERCHANT'), cerrarSesion);
   // RF-02 CA4: la ruta hereda el límite /auth de 30 solicitudes cada 15 minutos.
   router.post('/renovar', renovar);
+  // RF-07 CA1: registro/actualización del token Expo Push del dispositivo activo.
+  router.put(
+    '/dispositivo/token-push',
+    autenticarTokenAcceso,
+    exigirRol('MERCHANT'),
+    exigirSesionAccesoActiva,
+    actualizarTokenPush,
+  );
   return router;
 };
