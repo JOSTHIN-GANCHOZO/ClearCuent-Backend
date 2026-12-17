@@ -24,6 +24,7 @@ const enviarCodigoRecuperacion = jest.fn<(correo: string, codigo: string) => Pro
 jest.unstable_mockModule('../../src/services/correo.service.js', () => ({
   enviarCodigoRecuperacion,
   enviarCodigoVerificacion: jest.fn(),
+  enviarConfirmacionEliminacionCuenta: jest.fn(),
 }));
 
 const { crearApp } = await import('../../src/app.js');

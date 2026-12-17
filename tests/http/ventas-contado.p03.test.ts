@@ -209,7 +209,7 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
       resultado_original: null,
       codigo: null,
       motivo: null,
-      comprobante_definitivo: null,
+      comprobante_definitivo: '000001',
       revisar: false,
       diferencias: [],
       registros: {
@@ -223,7 +223,7 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
           numero_cuotas: null,
           frecuencia: null,
           estado: 'pagada',
-          codigo_comprobante: null,
+          codigo_comprobante: '000001',
           codigo_provisional: null,
         },
         cuotas: [],
@@ -377,24 +377,25 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
   });
 
-  test('RF-16 CA4: codigo_provisional se conserva y el comprobante definitivo queda nulo', async () => {
+  test('RF-16 CA4 / RF-53: codigo_provisional se conserva y el servidor asigna codigo_comprobante definitivo', async () => {
     const identidad = await crearIdentidad();
     const operacion = operacionContado({ codigo_provisional: 'P-000123' });
     const obtenido = primero(await push(identidad, [operacion]));
 
     expect(obtenido).toMatchObject({
       resultado: 'aceptada',
-      comprobante_definitivo: null,
+      comprobante_definitivo: '000001',
       registros: {
         venta: {
           codigo_provisional: 'P-000123',
-          codigo_comprobante: null,
+          codigo_comprobante: '000001',
           estado: 'pagada',
         },
         abonos: [{ tipo: 'contado', codigo_provisional: null, codigo_comprobante: null }],
       },
     });
     expect((await Venta.findByPk(operacion.entidad_id))?.codigoProvisional).toBe('P-000123');
+    expect((await Venta.findByPk(operacion.entidad_id))?.codigoComprobante).toBe('000001');
   });
 
   test('RF-15/RN 5.2.5: el servidor recalcula el total y reporta la diferencia sin perder el recalculado', async () => {

@@ -26,7 +26,7 @@ type ResultadoOperacion = {
   resultado_original: 'aceptada' | 'rechazada' | null;
   codigo: string | null;
   motivo: string | null;
-  comprobante_definitivo: null;
+  comprobante_definitivo: string | null;
   revisar: boolean;
   registros: Record<string, unknown> | null;
   diferencias: Array<{
@@ -72,6 +72,31 @@ const dependenciaPendiente = (idOperacion: string): ResultadoOperacion => ({
   ...resultadoRechazado(idOperacion, 'dependencia_pendiente', 'Falta sincronizar una dependencia'),
   resultado: 'reintentar',
 });
+
+const generarCodigoComprobanteDefinitivo = async (
+  usuarioId: string,
+  transaction: Transaction,
+): Promise<string> => {
+  const db = obtenerBaseDatos();
+  await db.query('SELECT id FROM usuarios WHERE id = :usuarioId FOR UPDATE', {
+    replacements: { usuarioId },
+    transaction,
+  });
+  const [filas] = await db.query(
+    `SELECT GREATEST(
+       COALESCE((SELECT MAX(CAST(codigo_comprobante AS INTEGER)) FROM ventas WHERE usuario_id = :usuarioId AND codigo_comprobante ~ '^[0-9]{6}$'), 0),
+       COALESCE((SELECT MAX(CAST(codigo_comprobante AS INTEGER)) FROM abonos WHERE usuario_id = :usuarioId AND codigo_comprobante ~ '^[0-9]{6}$'), 0)
+     ) AS maximo`,
+    { replacements: { usuarioId }, transaction },
+  );
+  const fila = (filas as { maximo?: number | string | null }[])[0];
+  const maximo = Number(fila?.maximo ?? 0);
+  const siguiente = maximo + 1;
+  if (!Number.isSafeInteger(siguiente) || siguiente > 999999) {
+    throw new Error('codigo_comprobante_agotado');
+  }
+  return String(siguiente).padStart(6, '0');
+};
 
 const procesarVentaCredito = async (
   usuarioId: string,
@@ -178,6 +203,7 @@ const procesarVentaCredito = async (
   }
 
   const ahora = new Date();
+  const codigoComprobante = await generarCodigoComprobanteDefinitivo(usuarioId, transaction);
   await Venta.create(
     {
       id: operacion.entidad_id,
@@ -190,6 +216,7 @@ const procesarVentaCredito = async (
       frecuencia: datos.frecuencia,
       estado: pagoInicial > 0 ? 'abonada' : 'pendiente',
       revisar: false,
+      codigoComprobante,
       codigoProvisional: datos.codigo_provisional ?? null,
       creadoEn: ahora,
       actualizadoEn: ahora,
@@ -275,7 +302,7 @@ const procesarVentaCredito = async (
     resultado_original: null,
     codigo: null,
     motivo: null,
-    comprobante_definitivo: null,
+    comprobante_definitivo: codigoComprobante,
     revisar: false,
     diferencias,
     registros: {
@@ -291,7 +318,7 @@ const procesarVentaCredito = async (
         estado: pagoInicial > 0 ? 'abonada' : 'pendiente',
         motivo_anulacion: null,
         revisar: false,
-        codigo_comprobante: null,
+        codigo_comprobante: codigoComprobante,
         codigo_provisional: datos.codigo_provisional ?? null,
         creado_en: timestamp,
         actualizado_en: timestamp,
@@ -414,6 +441,7 @@ const procesarVentaContado = async (
 
   const ahora = new Date();
   const clienteId = datos.cliente_id ?? null;
+  const codigoComprobante = await generarCodigoComprobanteDefinitivo(usuarioId, transaction);
   await Venta.create(
     {
       id: operacion.entidad_id,
@@ -428,6 +456,7 @@ const procesarVentaContado = async (
       // RF-16 CA4: la venta al contado queda pagada en el acto.
       estado: 'pagada',
       revisar: false,
+      codigoComprobante,
       codigoProvisional: datos.codigo_provisional ?? null,
       creadoEn: ahora,
       actualizadoEn: ahora,
@@ -483,7 +512,7 @@ const procesarVentaContado = async (
     resultado_original: null,
     codigo: null,
     motivo: null,
-    comprobante_definitivo: null,
+    comprobante_definitivo: codigoComprobante,
     revisar: false,
     diferencias,
     registros: {
@@ -499,7 +528,7 @@ const procesarVentaContado = async (
         estado: 'pagada',
         motivo_anulacion: null,
         revisar: false,
-        codigo_comprobante: null,
+        codigo_comprobante: codigoComprobante,
         codigo_provisional: datos.codigo_provisional ?? null,
         creado_en: timestamp,
         actualizado_en: timestamp,
@@ -966,6 +995,7 @@ const procesarAbono = async (
   // RN 5.6.9: el conflicto de sobrepago nacido offline se acepta y queda para revisión.
   const revisar = datos.monto > saldo;
   const ahora = new Date();
+  const codigoComprobante = await generarCodigoComprobanteDefinitivo(usuarioId, transaction);
   const abono = await Abono.create(
     {
       id: operacion.entidad_id,
@@ -977,6 +1007,7 @@ const procesarAbono = async (
       referencia: datos.referencia ?? null,
       tipo: 'abono',
       revisar,
+      codigoComprobante,
       codigoProvisional: datos.codigo_provisional ?? null,
       estado: 'vigente',
       creadoEn: ahora,
@@ -1060,7 +1091,7 @@ const procesarAbono = async (
     referencia: datos.referencia ?? null,
     tipo: 'abono',
     revisar,
-    codigo_comprobante: null,
+    codigo_comprobante: codigoComprobante,
     codigo_provisional: datos.codigo_provisional ?? null,
     estado: 'vigente',
     motivo_anulacion: null,
@@ -1073,7 +1104,7 @@ const procesarAbono = async (
     resultado_original: null,
     codigo: null,
     motivo: null,
-    comprobante_definitivo: null,
+    comprobante_definitivo: codigoComprobante,
     revisar,
     registros: {
       abono: serializadoAbono,
@@ -1089,7 +1120,7 @@ const procesarAbono = async (
         estado: venta.estado,
         motivo_anulacion: null,
         revisar: venta.revisar,
-        codigo_comprobante: null,
+        codigo_comprobante: venta.codigoComprobante,
         codigo_provisional: venta.codigoProvisional,
         creado_en: venta.creadoEn.toISOString(),
         actualizado_en: ahora.toISOString(),
