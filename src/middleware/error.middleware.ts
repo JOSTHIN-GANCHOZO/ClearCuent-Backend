@@ -3,7 +3,10 @@ import type { NextFunction, Request, Response } from 'express';
 import { ErrorAuth } from '../services/auth.service.js';
 import { ErrorCliente } from '../services/clientes.service.js';
 import { ErrorEgreso } from '../services/egresos.service.js';
+import { ErrorR2 } from '../services/almacenamientoR2.service.js';
+import { ErrorProducto } from '../services/productos.service.js';
 import { ErrorRecordatorio } from '../services/recordatorios.service.js';
+import { ErrorWebAuth } from '../services/webAuth.service.js';
 
 const respuestasAuth = {
   credenciales_invalidas: {
@@ -119,6 +122,60 @@ export const manejarErrores = (
   if (error instanceof ErrorRecordatorio) {
     res.status(404).json({
       error: { codigo: error.codigo, mensaje: 'La cuota no está disponible', detalles: [] },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorProducto) {
+    if (error.codigo === 'producto_con_ventas') {
+      res.status(409).json({
+        error: {
+          codigo: error.codigo,
+          mensaje: 'El producto tiene ventas registradas y solo puede desactivarse',
+          detalles: [],
+        },
+      });
+      return;
+    }
+    res.status(404).json({
+      error: { codigo: error.codigo, mensaje: 'El producto no está disponible', detalles: [] },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorR2) {
+    const estado = error.codigo === 'r2_no_configurado' ? 503 : 502;
+    res.status(estado).json({
+      error: {
+        codigo: error.codigo,
+        mensaje: 'El servicio de imágenes no está disponible en este momento',
+        detalles: [],
+      },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorWebAuth) {
+    const mapaWebAuth: Record<ErrorWebAuth['codigo'], { estado: number; mensaje: string }> = {
+      datos_invalidos: { estado: 400, mensaje: 'Los datos enviados no son válidos' },
+      credenciales_invalidas: { estado: 401, mensaje: 'Correo o contraseña incorrectos' },
+      acceso_bloqueado: {
+        estado: 429,
+        mensaje: 'Acceso bloqueado temporalmente por intentos fallidos. Intenta más tarde',
+      },
+      no_autenticado: { estado: 401, mensaje: 'Debes iniciar sesión para continuar' },
+      acceso_denegado: { estado: 403, mensaje: 'No tienes permiso para realizar esta acción' },
+    };
+    if (error.reintentarEnSegundos) {
+      res.setHeader('Retry-After', String(error.reintentarEnSegundos));
+    }
+    const respuesta = mapaWebAuth[error.codigo];
+    res.status(respuesta.estado).json({
+      error: {
+        codigo: error.codigo,
+        mensaje: respuesta.mensaje,
+        detalles: [],
+      },
     });
     return;
   }

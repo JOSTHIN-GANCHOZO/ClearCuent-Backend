@@ -1,6 +1,16 @@
 import { DataTypes, Model, type Sequelize } from 'sequelize';
 
-export class VentaItem extends Model {}
+export class VentaItem extends Model {
+  declare id: string;
+  declare usuarioId: string;
+  declare ventaId: string;
+  declare productoId: string | null;
+  declare concepto: string;
+  declare cantidad: number;
+  declare precioUnitario: number;
+  declare creadoEn: Date;
+  declare actualizadoEn: Date;
+}
 export const inicializarVentaItem = (sequelize: Sequelize): typeof VentaItem => {
   VentaItem.init({
     id: { type: DataTypes.UUID, primaryKey: true },

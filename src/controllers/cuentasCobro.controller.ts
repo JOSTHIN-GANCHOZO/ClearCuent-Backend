@@ -15,7 +15,12 @@ export async function listar(req: Request, res: Response) {
 }
 export async function crear(req: Request, res: Response) {
   const d = crearSchema.safeParse(req.body);
-  if (!consultaVacia(req) || !d.success) return invalido(res);
+  if (!consultaVacia(req) || !d.success) {
+    const msg = !d.success
+      ? (d.error.issues[0]?.message ?? 'Los datos enviados no son válidos')
+      : 'Los datos enviados no son válidos';
+    return error(res, 400, 'datos_invalidos', msg);
+  }
   const cuenta = await servicio.crear(obtenerIdentidadAcceso(res).usuarioId, d.data);
   return cuenta
     ? res.status(201).json({ cuenta })

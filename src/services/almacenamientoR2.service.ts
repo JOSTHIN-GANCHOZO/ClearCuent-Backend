@@ -1,0 +1,94 @@
+import { randomUUID } from 'node:crypto';
+import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+
+export type MimeImagenProducto = 'image/jpeg' | 'image/png' | 'image/webp';
+
+const EXTENSION_POR_MIME: Record<MimeImagenProducto, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+type ConfigR2 = {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  publicUrl: string;
+};
+
+const leerConfigR2 = (): ConfigR2 | null => {
+  const accountId = process.env.R2_ACCOUNT_ID?.trim();
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const bucket = process.env.R2_BUCKET?.trim();
+  const publicUrl = process.env.R2_PUBLIC_URL?.trim().replace(/\/+$/, '');
+  if (!accountId || !accessKeyId || !secretAccessKey || !bucket || !publicUrl) {
+    return null;
+  }
+  return { accountId, accessKeyId, secretAccessKey, bucket, publicUrl };
+};
+
+const crearClienteR2 = (config: ConfigR2): S3Client =>
+  new S3Client({
+    region: 'auto',
+    endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+    credentials: {
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+    },
+  });
+
+export class ErrorR2 extends Error {
+  constructor(public readonly codigo: 'r2_no_configurado' | 'r2_error') {
+    super(codigo);
+  }
+}
+
+export const subirImagenProductoR2 = async (
+  usuarioId: string,
+  productoId: string,
+  mimeType: MimeImagenProducto,
+  contenido: Buffer,
+): Promise<{ clave: string; url: string }> => {
+  const config = leerConfigR2();
+  if (!config) throw new ErrorR2('r2_no_configurado');
+
+  const ext = EXTENSION_POR_MIME[mimeType];
+  const clave = `productos/${usuarioId}/${productoId}-${randomUUID()}.${ext}`;
+  const cliente = crearClienteR2(config);
+
+  try {
+    await cliente.send(
+      new PutObjectCommand({
+        Bucket: config.bucket,
+        Key: clave,
+        Body: contenido,
+        ContentType: mimeType,
+        CacheControl: 'public, max-age=31536000, immutable',
+      }),
+    );
+  } catch {
+    throw new ErrorR2('r2_error');
+  }
+
+  return {
+    clave,
+    url: `${config.publicUrl}/${clave}`,
+  };
+};
+
+export const eliminarObjetoR2 = async (clave: string | null | undefined): Promise<void> => {
+  if (!clave) return;
+  const config = leerConfigR2();
+  if (!config) return;
+  const cliente = crearClienteR2(config);
+  await cliente
+    .send(
+      new DeleteObjectCommand({
+        Bucket: config.bucket,
+        Key: clave,
+      }),
+    )
+    .catch(() => undefined);
+};
