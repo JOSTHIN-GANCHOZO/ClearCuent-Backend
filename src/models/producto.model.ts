@@ -1,0 +1,41 @@
+import { DataTypes, Model, type Sequelize } from 'sequelize';
+
+export class Producto extends Model {
+  declare id: string;
+  declare usuarioId: string;
+  declare nombre: string;
+  declare precio: number;
+  declare categoria: string | null;
+  declare activo: boolean;
+  declare imagenClave: string | null;
+  declare imagenUrl: string | null;
+  declare creadoEn: Date;
+  declare actualizadoEn: Date;
+}
+
+// RF-36 a RF-39: modelo Sequelize para catálogo de productos y servicios con imagen R2.
+export const inicializarProducto = (sequelize: Sequelize): typeof Producto => {
+  Producto.init(
+    {
+      id: { type: DataTypes.UUID, primaryKey: true },
+      usuarioId: { type: DataTypes.UUID, allowNull: false, field: 'usuario_id' },
+      nombre: { type: DataTypes.STRING(120), allowNull: false },
+      precio: { type: DataTypes.BIGINT, allowNull: false },
+      categoria: { type: DataTypes.STRING(80), allowNull: true },
+      activo: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+      imagenClave: { type: DataTypes.STRING(255), allowNull: true, field: 'imagen_clave' },
+      imagenUrl: { type: DataTypes.TEXT, allowNull: true, field: 'imagen_url' },
+      creadoEn: { type: DataTypes.DATE, allowNull: false, field: 'creado_en' },
+      actualizadoEn: { type: DataTypes.DATE, allowNull: false, field: 'actualizado_en' },
+    },
+    {
+      sequelize,
+      tableName: 'productos',
+      modelName: 'Producto',
+      timestamps: true,
+      createdAt: 'creadoEn',
+      updatedAt: 'actualizadoEn',
+    },
+  );
+  return Producto;
+};

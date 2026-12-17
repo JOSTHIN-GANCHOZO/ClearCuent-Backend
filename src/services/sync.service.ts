@@ -1434,7 +1434,8 @@ type TipoEntidadCambio =
   | 'abonos_cuotas'
   | 'egresos'
   | 'recordatorios'
-  | 'config_recordatorios';
+  | 'config_recordatorios'
+  | 'productos';
 type UltimaTerna = { actualizadoEn: string; tipoEntidad: TipoEntidadCambio; id: string };
 type Cursor = {
   version: 1;
@@ -1469,7 +1470,7 @@ const leerCursor = (valor: string, usuarioId: string): Cursor => {
     !cursor.snapshot ||
     typeof cursor.confirmado !== 'boolean' ||
     (cursor.ultimo !== null &&
-      (!['clientes', 'ventas', 'items', 'cuotas', 'abonos', 'abonos_cuotas'].includes(
+      (!['clientes', 'ventas', 'items', 'cuotas', 'abonos', 'abonos_cuotas', 'egresos', 'recordatorios', 'config_recordatorios', 'productos'].includes(
         cursor.ultimo.tipoEntidad,
       ) ||
         !cursor.ultimo.id ||
@@ -1582,6 +1583,13 @@ export const obtenerCambiosClientes = async (
            'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
        FROM config_recordatorios WHERE usuario_id=:usuarioId
+       UNION ALL
+       SELECT id, actualizado_en, 'productos', 10,
+         jsonb_build_object('id',id,'usuario_id',usuario_id,'nombre',nombre,'precio',precio,
+           'categoria',categoria,'activo',activo,'imagen_url',imagen_url,
+           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+       FROM productos WHERE usuario_id=:usuarioId
      )
      SELECT id, tipo_entidad, to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}) AS actualizado_en, registro
      FROM cambios
@@ -1592,7 +1600,7 @@ export const obtenerCambiosClientes = async (
          CAST(:ultimoActualizado AS timestamptz),
          CASE :ultimoTipo WHEN 'clientes' THEN 1 WHEN 'ventas' THEN 2 WHEN 'items' THEN 3
            WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 WHEN 'abonos_cuotas' THEN 6
-           WHEN 'egresos' THEN 7 WHEN 'recordatorios' THEN 8 ELSE 9 END,
+           WHEN 'egresos' THEN 7 WHEN 'recordatorios' THEN 8 WHEN 'config_recordatorios' THEN 9 ELSE 10 END,
          CAST(:ultimoId AS uuid))`
            : ''
        }
@@ -1632,7 +1640,9 @@ export const obtenerCambiosClientes = async (
       clientes: pagina
         .filter((fila) => fila.tipo_entidad === 'clientes')
         .map((fila) => fila.registro),
-      productos: [],
+      productos: pagina
+        .filter((fila) => fila.tipo_entidad === 'productos')
+        .map((fila) => fila.registro),
       ventas: pagina.filter((fila) => fila.tipo_entidad === 'ventas').map((fila) => fila.registro),
       items: pagina.filter((fila) => fila.tipo_entidad === 'items').map((fila) => fila.registro),
       cuotas: pagina.filter((fila) => fila.tipo_entidad === 'cuotas').map((fila) => fila.registro),

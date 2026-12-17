@@ -5,14 +5,18 @@ import { esProduccion } from './config/entorno.js';
 import { manejarErrores } from './middleware/error.middleware.js';
 import { exigirHttps } from './middleware/https.middleware.js';
 import { crearLimiteGlobal } from './middleware/rateLimit.middleware.js';
+import { crearAdminRouter } from './routes/admin.routes.js';
 import { crearAuthRouter } from './routes/auth.routes.js';
 import { crearClientesRouter } from './routes/clientes.routes.js';
 import { crearConfigRecordatoriosRouter } from './routes/configRecordatorios.routes.js';
 import { crearCuentasCobroRouter } from './routes/cuentasCobro.routes.js';
 import { crearCuotasRouter } from './routes/cuotas.routes.js';
 import { crearEgresosRouter } from './routes/egresos.routes.js';
+import { crearProductosRouter } from './routes/productos.routes.js';
 import { crearRecordatoriosRouter } from './routes/recordatorios.routes.js';
 import { crearSyncRouter } from './routes/sync.routes.js';
+import { crearWebAuthRouter } from './routes/webAuth.routes.js';
+import { crearWebComercioRouter } from './routes/webComercio.routes.js';
 
 export const crearApp = (): express.Express => {
   const app = express();
@@ -21,12 +25,40 @@ export const crearApp = (): express.Express => {
   if (esProduccion() || process.env.TRUST_PROXY !== '0') {
     app.set('trust proxy', 1);
   }
-  app.use(helmet());
+  const r2PublicUrl = process.env.R2_PUBLIC_URL?.trim();
+  let r2Origin: string | null = null;
+  if (r2PublicUrl) {
+    try {
+      r2Origin = new URL(r2PublicUrl).origin;
+    } catch {
+      r2Origin = null;
+    }
+  }
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          baseUri: ["'self'"],
+          frameAncestors: ["'none'"],
+          objectSrc: ["'none'"],
+          imgSrc: ["'self'", 'data:', ...(r2Origin ? [r2Origin] : [])],
+          connectSrc: ["'self'"],
+        },
+      },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    }),
+  );
   app.use(exigirHttps);
   app.use(crearLimiteGlobal());
   app.use('/api/v1/sync', crearSyncRouter());
+  app.use('/api/v1/productos', crearProductosRouter());
   app.use(express.json());
   app.use('/api/v1/auth', crearAuthRouter());
+  app.use('/api/v1/web/auth', crearWebAuthRouter());
+  app.use('/api/v1/web/comercio', crearWebComercioRouter());
+  app.use('/api/v1/admin', crearAdminRouter());
   app.use('/api/v1/clientes', crearClientesRouter());
   app.use('/api/v1/cuentas-cobro', crearCuentasCobroRouter());
   app.use('/api/v1/egresos', crearEgresosRouter());

@@ -2,6 +2,7 @@ import type { Sequelize } from 'sequelize';
 
 import { inicializarCodigoRecuperacion } from './codigoRecuperacion.model.js';
 import { inicializarConfigRecordatorio } from './configRecordatorio.model.js';
+import { inicializarContextoAuthWeb } from './contextoAuthWeb.model.js';
 import { inicializarCliente } from './cliente.model.js';
 import { inicializarCuentaCobro } from './cuentaCobro.model.js';
 import { inicializarDispositivo } from './dispositivo.model.js';
@@ -12,9 +13,11 @@ import { inicializarAbono } from './abono.model.js';
 import { inicializarAbonoCuota } from './abonoCuota.model.js';
 import { inicializarCuota } from './cuota.model.js';
 import { inicializarEgreso } from './egreso.model.js';
+import { inicializarProducto } from './producto.model.js';
 import { inicializarVenta } from './venta.model.js';
 import { inicializarVentaItem } from './ventaItem.model.js';
 import { inicializarSesion } from './sesion.model.js';
+import { inicializarSesionWeb } from './sesionWeb.model.js';
 import { inicializarUsuario } from './usuario.model.js';
 import { inicializarVerificacionCorreo } from './verificacionCorreo.model.js';
 
@@ -36,10 +39,14 @@ export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarEgreso(sequelize);
   inicializarConfigRecordatorio(sequelize);
   inicializarRecordatorio(sequelize);
+  inicializarProducto(sequelize);
+  inicializarContextoAuthWeb(sequelize);
+  inicializarSesionWeb(sequelize);
 };
 
 export { CodigoRecuperacion } from './codigoRecuperacion.model.js';
 export { ConfigRecordatorio } from './configRecordatorio.model.js';
+export { ContextoAuthWeb } from './contextoAuthWeb.model.js';
 export { Cliente } from './cliente.model.js';
 export { CuentaCobro } from './cuentaCobro.model.js';
 export { Dispositivo } from './dispositivo.model.js';
@@ -50,8 +57,10 @@ export { Abono } from './abono.model.js';
 export { AbonoCuota } from './abonoCuota.model.js';
 export { Cuota } from './cuota.model.js';
 export { Egreso } from './egreso.model.js';
+export { Producto } from './producto.model.js';
 export { Venta } from './venta.model.js';
 export { VentaItem } from './ventaItem.model.js';
 export { Sesion } from './sesion.model.js';
+export { SesionWeb } from './sesionWeb.model.js';
 export { Usuario } from './usuario.model.js';
 export { VerificacionCorreo } from './verificacionCorreo.model.js';

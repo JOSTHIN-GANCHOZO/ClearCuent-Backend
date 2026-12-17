@@ -11,6 +11,10 @@
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node --env-file-if-exists=.env dist/index.js",
+    "admin:provisionar": "tsx --env-file-if-exists=.env src/cli/adminCli.ts provisionar",
+    "admin:rotar-clave": "tsx --env-file-if-exists=.env src/cli/adminCli.ts rotar-clave",
+    "admin:revocar": "tsx --env-file-if-exists=.env src/cli/adminCli.ts revocar",
+    "admin:reactivar": "tsx --env-file-if-exists=.env src/cli/adminCli.ts reactivar",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --no-error-on-unmatched-pattern",
     "typecheck": "tsc -p tsconfig.tests.json --noEmit",
     "test": "node --env-file-if-exists=.env --experimental-vm-modules ./node_modules/jest/bin/jest.js",
@@ -19,6 +23,7 @@
     "format:check": "prettier --check \"{src,tests}/**/*.ts\" jest.config.cjs eslint.config.mjs tsconfig.json tsconfig.tests.json package.json .prettierrc.json"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@sentry/node": "^11.14.0",
     "argon2": "^0.45.2",
     "expo-server-sdk": "^8.0.0",

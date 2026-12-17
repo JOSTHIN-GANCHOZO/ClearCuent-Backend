@@ -7,12 +7,14 @@ import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
   Dispositivo,
   IntentoAutenticacion,
+  Producto,
   Sesion,
   Usuario,
   VerificacionCorreo,
 } from '../models/index.js';
 import type { EditarPerfilEntrada, LoginEntrada, ReautenticacionPerfilEntrada } from '../schemas/auth.schema.js';
 import { enviarConfirmacionEliminacionCuenta } from './correo.service.js';
+import { eliminarObjetoR2 } from './almacenamientoR2.service.js';
 import type { RegistroEntrada } from '../schemas/registro.schema.js';
 import { bloquearCorreo, obtenerAhoraSerializado } from '../utils/transacciones.js';
 import { crearHashComprobante, crearHmacCorreo } from '../utils/verificacionCorreo.js';
@@ -698,7 +700,7 @@ export const eliminarCuenta = async (
   identidad: ClaimsTokenAcceso,
   contrasena: string,
 ): Promise<void> => {
-  const correo = await obtenerBaseDatos().transaction(async (transaction) => {
+  const { correo, clavesImagenes } = await obtenerBaseDatos().transaction(async (transaction) => {
     const usuario = await Usuario.findByPk(identidad.usuarioId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -707,6 +709,15 @@ export const eliminarCuenta = async (
 
     const valida = await argon2.verify(usuario.hashContrasena, contrasena);
     if (!valida) throw new ErrorAuth('credenciales_invalidas');
+
+    const productosConImagen = await Producto.findAll({
+      attributes: ['imagenClave'],
+      where: { usuarioId: usuario.id },
+      transaction,
+    });
+    const claves = productosConImagen
+      .map((p) => p.imagenClave)
+      .filter((clave): clave is string => Boolean(clave));
 
     const correoUsuario = usuario.correo;
     // Esquema v1: operaciones_sync y dispositivos tienen FK diferida; se eliminan antes.
@@ -726,8 +737,13 @@ export const eliminarCuenta = async (
       { replacements: { correo: correoUsuario }, transaction },
     );
     await usuario.destroy({ transaction });
-    return correoUsuario;
+    return { correo: correoUsuario, clavesImagenes: claves };
   });
+
+  // Limpieza no bloqueante de imágenes del catálogo en Cloudflare R2 tras eliminar la cuenta.
+  if (clavesImagenes.length > 0) {
+    void Promise.all(clavesImagenes.map((clave) => eliminarObjetoR2(clave))).catch(() => undefined);
+  }
 
   // RF-55 CA5: envío no bloqueante si el SMTP no está configurado en entorno local.
   void enviarConfirmacionEliminacionCuenta(correo).catch(() => undefined);

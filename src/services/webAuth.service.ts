@@ -1,0 +1,306 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+
+import argon2 from 'argon2';
+import { Op } from 'sequelize';
+
+import { obtenerBaseDatos } from '../config/baseDatos.js';
+import { ContextoAuthWeb, IntentoAutenticacion, SesionWeb, Usuario } from '../models/index.js';
+import type { RolUsuario } from '../models/usuario.model.js';
+
+const DURACION_CONTEXTO_MS = 10 * 60 * 1000;
+const DURACION_SESION_ADMIN_MS = 15 * 60 * 1000;
+const DURACION_SESION_MERCHANT_MS = 8 * 60 * 60 * 1000;
+const MAX_INTENTOS_LOGIN_WEB = 5;
+const BLOQUEO_LOGIN_WEB_MS = 15 * 60 * 1000;
+const HASH_DUMMY_ARGON2 =
+  '$argon2id$v=19$m=65536,t=3,p=4$c2FsdGZpY3RpY2lvc29sbw$7M0H0d8j9kL1mN2oP3qR4sT5uV6wX7yZ8aB9cD0eF1g';
+
+export class ErrorWebAuth extends Error {
+  constructor(
+    public readonly codigo:
+      | 'datos_invalidos'
+      | 'credenciales_invalidas'
+      | 'acceso_bloqueado'
+      | 'no_autenticado'
+      | 'acceso_denegado',
+    public readonly reintentarEnSegundos?: number,
+  ) {
+    super(codigo);
+  }
+}
+
+const generarSecreto = (): string => randomBytes(32).toString('base64url');
+const hashSha256 = (valor: string): string => createHash('sha256').update(valor).digest('hex');
+
+const igualTiempoConstante = (hexEsperado: string, valorCrudo: string): boolean => {
+  const recibido = hashSha256(valorCrudo);
+  const a = Buffer.from(hexEsperado, 'utf8');
+  const b = Buffer.from(recibido, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+export const extraerCookies = (cookieHeader: string | undefined): Record<string, string> => {
+  const mapa: Record<string, string> = {};
+  if (!cookieHeader) return mapa;
+  for (const parte of cookieHeader.split(';')) {
+    const idx = parte.indexOf('=');
+    if (idx <= 0) continue;
+    const nombre = parte.slice(0, idx).trim();
+    const valor = decodeURIComponent(parte.slice(idx + 1).trim());
+    mapa[nombre] = valor;
+  }
+  return mapa;
+};
+
+const partirPar = (valor: string | undefined): [string, string] | null => {
+  if (!valor) return null;
+  const idx = valor.indexOf('.');
+  if (idx <= 0 || idx >= valor.length - 1) return null;
+  return [valor.slice(0, idx), valor.slice(idx + 1)];
+};
+
+export const crearContextoPreAuth = async () => {
+  const ahora = new Date();
+  const expiraEn = new Date(ahora.getTime() + DURACION_CONTEXTO_MS);
+  const id = randomUUID();
+  const verificador = generarSecreto();
+  const tokenCsrf = generarSecreto();
+
+  await ContextoAuthWeb.create({
+    id,
+    hashVerificador: hashSha256(verificador),
+    hashCsrf: hashSha256(tokenCsrf),
+    creadoEn: ahora,
+    expiraEn,
+    consumidoEn: null,
+  });
+
+  return {
+    cookieValor: `${id}.${verificador}`,
+    tokenCsrf,
+    expiraEn: expiraEn.toISOString(),
+  };
+};
+
+export const loginWeb = async (
+  cookiePre: string | undefined,
+  headerCsrf: string | undefined,
+  correo: string,
+  contrasena: string,
+) => {
+  const par = partirPar(cookiePre);
+  if (!par || !headerCsrf) throw new ErrorWebAuth('no_autenticado');
+  const [contextoId, verificador] = par;
+  const ahora = new Date();
+
+  const contexto = await ContextoAuthWeb.findByPk(contextoId);
+  if (
+    !contexto ||
+    contexto.consumidoEn !== null ||
+    contexto.expiraEn <= ahora ||
+    !igualTiempoConstante(contexto.hashVerificador, verificador) ||
+    !igualTiempoConstante(contexto.hashCsrf, headerCsrf)
+  ) {
+    throw new ErrorWebAuth('no_autenticado');
+  }
+
+  const [consumidos] = await ContextoAuthWeb.update(
+    { consumidoEn: ahora },
+    { where: { id: contextoId, consumidoEn: null, expiraEn: { [Op.gt]: ahora } } },
+  );
+  if (consumidos !== 1) throw new ErrorWebAuth('no_autenticado');
+
+  const correoNormalizado = correo.trim().toLowerCase();
+  const registroIntento = await IntentoAutenticacion.findOne({
+    where: { correo: correoNormalizado },
+  });
+  if (registroIntento?.bloqueadoHasta && registroIntento.bloqueadoHasta > ahora) {
+    const segundos = Math.max(
+      1,
+      Math.ceil((registroIntento.bloqueadoHasta.getTime() - ahora.getTime()) / 1000),
+    );
+    throw new ErrorWebAuth('acceso_bloqueado', segundos);
+  }
+
+  const registrarFallo = async (): Promise<void> => {
+    const base =
+      registroIntento && (!registroIntento.bloqueadoHasta || registroIntento.bloqueadoHasta <= ahora)
+        ? registroIntento.intentosFallidos
+        : 0;
+    const nuevosIntentos = base + 1;
+    const bloqueadoHasta =
+      nuevosIntentos >= MAX_INTENTOS_LOGIN_WEB
+        ? new Date(ahora.getTime() + BLOQUEO_LOGIN_WEB_MS)
+        : null;
+
+    if (registroIntento) {
+      registroIntento.intentosFallidos = nuevosIntentos;
+      registroIntento.bloqueadoHasta = bloqueadoHasta;
+      registroIntento.ultimoIntentoEn = ahora;
+      await registroIntento.save();
+    } else {
+      await IntentoAutenticacion.create({
+        id: randomUUID(),
+        correo: correoNormalizado,
+        intentosFallidos: nuevosIntentos,
+        bloqueadoHasta,
+        ultimoIntentoEn: ahora,
+      });
+    }
+  };
+
+  const usuario = await Usuario.findOne({ where: { correo: correoNormalizado } });
+  const hashObjetivo = usuario?.hashContrasena ?? HASH_DUMMY_ARGON2;
+  let claveValida: boolean;
+  try {
+    claveValida = await argon2.verify(hashObjetivo, contrasena);
+  } catch {
+    claveValida = false;
+  }
+
+  if (!usuario || !claveValida) {
+    await registrarFallo();
+    throw new ErrorWebAuth('credenciales_invalidas');
+  }
+
+  if (usuario.rol === 'ADMIN' && usuario.accesoAdminRevocadoEn !== null) {
+    await registrarFallo();
+    throw new ErrorWebAuth('credenciales_invalidas');
+  }
+
+  if (registroIntento && (registroIntento.intentosFallidos > 0 || registroIntento.bloqueadoHasta)) {
+    registroIntento.intentosFallidos = 0;
+    registroIntento.bloqueadoHasta = null;
+    registroIntento.ultimoIntentoEn = ahora;
+    await registroIntento.save();
+  }
+
+  const duracionMs =
+    usuario.rol === 'ADMIN' ? DURACION_SESION_ADMIN_MS : DURACION_SESION_MERCHANT_MS;
+  const expiraEn = new Date(ahora.getTime() + duracionMs);
+  const sesionId = randomUUID();
+  const sesionVerificador = generarSecreto();
+  const nuevoCsrf = generarSecreto();
+
+  await obtenerBaseDatos().transaction(async (transaction) => {
+    if (usuario.rol === 'ADMIN') {
+      await SesionWeb.update(
+        { revocadoEn: ahora, motivoRevocacion: 'nuevo_login' },
+        { where: { usuarioId: usuario.id, rol: 'ADMIN', revocadoEn: null }, transaction },
+      );
+    }
+
+    await SesionWeb.create(
+      {
+        id: sesionId,
+        usuarioId: usuario.id,
+        rol: usuario.rol,
+        hashVerificador: hashSha256(sesionVerificador),
+        hashCsrf: hashSha256(nuevoCsrf),
+        creadoEn: ahora,
+        expiraEn,
+        revocadoEn: null,
+        motivoRevocacion: null,
+      },
+      { transaction },
+    );
+  });
+
+  return {
+    cookieValor: `${sesionId}.${sesionVerificador}`,
+    tokenCsrf: nuevoCsrf,
+    expiraEn: expiraEn.toISOString(),
+    duracionMs,
+    usuario: {
+      id: usuario.id,
+      nombre: usuario.nombre,
+      negocio: usuario.negocio,
+      rol: usuario.rol,
+    },
+  };
+};
+
+export type SesionWebVerificada = {
+  sesionId: string;
+  usuarioId: string;
+  rol: RolUsuario;
+  nombre: string;
+  negocio: string;
+  expiraEn: Date;
+  tokenCsrf?: string;
+};
+
+export const verificarSesionWeb = async (
+  cookieSid: string | undefined,
+  headerCsrf?: string,
+  exigirCsrf = false,
+  renovarCsrf = false,
+): Promise<SesionWebVerificada> => {
+  const par = partirPar(cookieSid);
+  if (!par) throw new ErrorWebAuth('no_autenticado');
+  const [sesionId, verificador] = par;
+  const ahora = new Date();
+
+  const sesion = await SesionWeb.findByPk(sesionId);
+  if (
+    !sesion ||
+    sesion.revocadoEn !== null ||
+    sesion.expiraEn <= ahora ||
+    !igualTiempoConstante(sesion.hashVerificador, verificador)
+  ) {
+    throw new ErrorWebAuth('no_autenticado');
+  }
+
+  if (exigirCsrf) {
+    if (!headerCsrf || !igualTiempoConstante(sesion.hashCsrf, headerCsrf)) {
+      throw new ErrorWebAuth('no_autenticado');
+    }
+  }
+
+  const usuario = await Usuario.findByPk(sesion.usuarioId);
+  if (!usuario) throw new ErrorWebAuth('no_autenticado');
+  if (usuario.rol === 'ADMIN' && usuario.accesoAdminRevocadoEn !== null) {
+    throw new ErrorWebAuth('no_autenticado');
+  }
+
+  let tokenCsrf: string | undefined;
+  if (renovarCsrf) {
+    const nuevo = generarSecreto();
+    tokenCsrf = nuevo;
+    sesion.hashCsrf = hashSha256(nuevo);
+    await sesion.save();
+  }
+
+  return {
+    sesionId: sesion.id,
+    usuarioId: usuario.id,
+    rol: usuario.rol,
+    nombre: usuario.nombre,
+    negocio: usuario.negocio,
+    expiraEn: sesion.expiraEn,
+    ...(tokenCsrf ? { tokenCsrf } : {}),
+  };
+};
+
+export const cerrarSesionWeb = async (
+  cookieSid: string | undefined,
+  headerCsrf: string | undefined,
+): Promise<void> => {
+  const par = partirPar(cookieSid);
+  if (!par) return;
+  const [sesionId, verificador] = par;
+  const sesion = await SesionWeb.findByPk(sesionId);
+  if (
+    !sesion ||
+    sesion.revocadoEn !== null ||
+    !igualTiempoConstante(sesion.hashVerificador, verificador)
+  ) {
+    return;
+  }
+  if (!headerCsrf || !igualTiempoConstante(sesion.hashCsrf, headerCsrf)) {
+    throw new ErrorWebAuth('no_autenticado');
+  }
+  sesion.revocadoEn = new Date();
+  sesion.motivoRevocacion = 'logout';
+  await sesion.save();
+};

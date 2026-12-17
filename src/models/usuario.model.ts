@@ -9,6 +9,7 @@ export interface UsuarioAtributos {
   correo: string;
   hashContrasena: string;
   rol: RolUsuario;
+  accesoAdminRevocadoEn: Date | null;
   zonaHoraria: string;
   politicaAceptadaEn: Date;
   terminosAceptadosEn: Date;
@@ -19,7 +20,7 @@ export interface UsuarioAtributos {
 
 export type UsuarioCreacion = Optional<
   UsuarioAtributos,
-  'rol' | 'zonaHoraria' | 'creadoEn' | 'actualizadoEn'
+  'rol' | 'accesoAdminRevocadoEn' | 'zonaHoraria' | 'creadoEn' | 'actualizadoEn'
 >;
 
 export class Usuario extends Model<UsuarioAtributos, UsuarioCreacion> {
@@ -29,6 +30,7 @@ export class Usuario extends Model<UsuarioAtributos, UsuarioCreacion> {
   declare correo: string;
   declare hashContrasena: string;
   declare rol: RolUsuario;
+  declare accesoAdminRevocadoEn: Date | null;
   declare zonaHoraria: string;
   declare politicaAceptadaEn: Date;
   declare terminosAceptadosEn: Date;
@@ -50,6 +52,11 @@ export const inicializarUsuario = (sequelize: Sequelize): typeof Usuario => {
         field: 'hash_contrasena',
       },
       rol: { type: DataTypes.STRING(8), allowNull: false, defaultValue: 'MERCHANT' },
+      accesoAdminRevocadoEn: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        field: 'acceso_admin_revocado_en',
+      },
       zonaHoraria: {
         type: DataTypes.STRING(64),
         allowNull: false,

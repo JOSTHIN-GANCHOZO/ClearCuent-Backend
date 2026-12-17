@@ -1,0 +1,120 @@
+import { z } from 'zod';
+
+const MAX_BYTES_IMAGEN = 2 * 1024 * 1024;
+const enteroPositivo = z
+  .number({ message: 'El precio debe ser numérico en centavos' })
+  .int('El precio debe expresarse en centavos enteros')
+  .positive('El precio debe ser mayor a cero')
+  .max(Number.MAX_SAFE_INTEGER, 'El precio excede el límite permitido');
+
+export const crearProductoSchema = z
+  .object({
+    nombre: z
+      .string({ message: 'El nombre es obligatorio' })
+      .trim()
+      .min(1, 'El nombre no puede estar vacío')
+      .max(120, 'El nombre no puede superar los 120 caracteres'),
+    precio: enteroPositivo,
+    categoria: z
+      .string()
+      .trim()
+      .min(1, 'La categoría no puede estar vacía')
+      .max(80, 'La categoría no puede superar los 80 caracteres')
+      .nullable()
+      .optional(),
+  })
+  .strict();
+
+export const editarProductoSchema = z
+  .object({
+    nombre: z
+      .string()
+      .trim()
+      .min(1, 'El nombre no puede estar vacío')
+      .max(120, 'El nombre no puede superar los 120 caracteres')
+      .optional(),
+    precio: enteroPositivo.optional(),
+    categoria: z
+      .string()
+      .trim()
+      .min(1, 'La categoría no puede estar vacía')
+      .max(80, 'La categoría no puede superar los 80 caracteres')
+      .nullable()
+      .optional(),
+    activo: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (datos) =>
+      datos.nombre !== undefined ||
+      datos.precio !== undefined ||
+      datos.categoria !== undefined ||
+      datos.activo !== undefined,
+    'Debes enviar al menos un campo para actualizar',
+  );
+
+export const listarProductosQuerySchema = z
+  .object({
+    busqueda: z.string().trim().max(120).optional(),
+    estado: z.enum(['activos', 'inactivos', 'todos']).default('todos'),
+    categoria: z.string().trim().max(80).optional(),
+  })
+  .strict();
+
+export const importarProductosSchema = z
+  .object({
+    productos: z.array(crearProductoSchema).min(1).max(500),
+  })
+  .strict();
+
+export const subirImagenProductoSchema = z
+  .object({
+    mime_type: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    contenido_base64: z.string().min(1),
+  })
+  .strict()
+  .superRefine((datos, ctx) => {
+    const limpio = datos.contenido_base64.replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(limpio, 'base64');
+    if (buffer.length === 0) {
+      ctx.addIssue({ code: 'custom', message: 'Imagen vacía', path: ['contenido_base64'] });
+      return;
+    }
+    if (buffer.length > MAX_BYTES_IMAGEN) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'La imagen no debe superar los 2 MB',
+        path: ['contenido_base64'],
+      });
+      return;
+    }
+
+    const esJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const esPng =
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a;
+    const esWebp =
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+    const coincide =
+      (datos.mime_type === 'image/jpeg' && esJpeg) ||
+      (datos.mime_type === 'image/png' && esPng) ||
+      (datos.mime_type === 'image/webp' && esWebp);
+
+    if (!coincide) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'El contenido del archivo no coincide con el formato de imagen declarado',
+        path: ['contenido_base64'],
+      });
+    }
+  });

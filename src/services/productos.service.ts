@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto';
+import { Op } from 'sequelize';
+
+import { obtenerBaseDatos } from '../config/baseDatos.js';
+import { Producto, VentaItem } from '../models/index.js';
+import {
+  eliminarObjetoR2,
+  subirImagenProductoR2,
+  type MimeImagenProducto,
+} from './almacenamientoR2.service.js';
+
+export class ErrorProducto extends Error {
+  constructor(public readonly codigo: 'producto_no_disponible' | 'producto_con_ventas') {
+    super(codigo);
+  }
+}
+
+export const serializarProducto = (producto: Producto) => ({
+  id: producto.id,
+  usuario_id: producto.usuarioId,
+  nombre: producto.nombre,
+  precio: Number(producto.precio),
+  categoria: producto.categoria,
+  activo: producto.activo,
+  imagen_url: producto.imagenUrl,
+  creado_en: producto.creadoEn.toISOString(),
+  actualizado_en: producto.actualizadoEn.toISOString(),
+});
+
+export const listarProductos = async (
+  usuarioId: string,
+  filtros: {
+    busqueda?: string | undefined;
+    estado: 'activos' | 'inactivos' | 'todos';
+    categoria?: string | undefined;
+  },
+) => {
+  const where: Record<string, unknown> = { usuarioId };
+  if (filtros.estado === 'activos') where.activo = true;
+  if (filtros.estado === 'inactivos') where.activo = false;
+  if (filtros.categoria?.trim()) where.categoria = filtros.categoria.trim();
+  if (filtros.busqueda?.trim()) {
+    where.nombre = { [Op.iLike]: `%${filtros.busqueda.trim()}%` };
+  }
+
+  const filas = await Producto.findAll({
+    where,
+    order: [
+      ['activo', 'DESC'],
+      ['nombre', 'ASC'],
+      ['id', 'ASC'],
+    ],
+  });
+  return filas.map(serializarProducto);
+};
+
+export const crearProducto = async (
+  usuarioId: string,
+  datos: { nombre: string; precio: number; categoria?: string | null | undefined },
+) => {
+  const ahora = new Date();
+  const producto = await Producto.create({
+    id: randomUUID(),
+    usuarioId,
+    nombre: datos.nombre.trim(),
+    precio: datos.precio,
+    categoria: datos.categoria?.trim() || null,
+    activo: true,
+    imagenClave: null,
+    imagenUrl: null,
+    creadoEn: ahora,
+    actualizadoEn: ahora,
+  });
+  return serializarProducto(producto);
+};
+
+export const importarProductos = async (
+  usuarioId: string,
+  items: { nombre: string; precio: number; categoria?: string | null | undefined }[],
+) => {
+  const ahora = new Date();
+  const creados = await obtenerBaseDatos().transaction(async (transaction) => {
+    const registros = items.map((item) => ({
+      id: randomUUID(),
+      usuarioId,
+      nombre: item.nombre.trim(),
+      precio: item.precio,
+      categoria: item.categoria?.trim() || null,
+      activo: true,
+      imagenClave: null,
+      imagenUrl: null,
+      creadoEn: ahora,
+      actualizadoEn: ahora,
+    }));
+    return Producto.bulkCreate(registros, { transaction });
+  });
+  return creados.map(serializarProducto);
+};
+
+export const editarProducto = async (
+  usuarioId: string,
+  productoId: string,
+  datos: {
+    nombre?: string | undefined;
+    precio?: number | undefined;
+    categoria?: string | null | undefined;
+    activo?: boolean | undefined;
+  },
+) => {
+  const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
+  if (!producto) throw new ErrorProducto('producto_no_disponible');
+
+  if (datos.nombre !== undefined) producto.nombre = datos.nombre.trim();
+  if (datos.precio !== undefined) producto.precio = datos.precio;
+  if (datos.categoria !== undefined) producto.categoria = datos.categoria?.trim() || null;
+  if (datos.activo !== undefined) producto.activo = datos.activo;
+  producto.actualizadoEn = new Date();
+
+  await producto.save();
+  return serializarProducto(producto);
+};
+
+// RN 5.1.3: un producto con ventas no se elimina, solo se desactiva.
+export const eliminarProducto = async (usuarioId: string, productoId: string): Promise<void> => {
+  const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
+  if (!producto) throw new ErrorProducto('producto_no_disponible');
+
+  const tieneVentas = await VentaItem.findOne({
+    attributes: ['id'],
+    where: { usuarioId, productoId },
+  });
+  if (tieneVentas) throw new ErrorProducto('producto_con_ventas');
+
+  const claveAnterior = producto.imagenClave;
+  await producto.destroy();
+  await eliminarObjetoR2(claveAnterior);
+};
+
+export const subirImagenProducto = async (
+  usuarioId: string,
+  productoId: string,
+  mimeType: MimeImagenProducto,
+  contenidoBase64: string,
+) => {
+  const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
+  if (!producto) throw new ErrorProducto('producto_no_disponible');
+
+  const limpio = contenidoBase64.replace(/^data:[^;]+;base64,/, '');
+  const buffer = Buffer.from(limpio, 'base64');
+  const { clave, url } = await subirImagenProductoR2(usuarioId, productoId, mimeType, buffer);
+
+  const claveAnterior = producto.imagenClave;
+  producto.imagenClave = clave;
+  producto.imagenUrl = url;
+  producto.actualizadoEn = new Date();
+  await producto.save();
+
+  if (claveAnterior && claveAnterior !== clave) {
+    await eliminarObjetoR2(claveAnterior);
+  }
+  return serializarProducto(producto);
+};
+
+export const quitarImagenProducto = async (usuarioId: string, productoId: string) => {
+  const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
+  if (!producto) throw new ErrorProducto('producto_no_disponible');
+
+  const claveAnterior = producto.imagenClave;
+  producto.imagenClave = null;
+  producto.imagenUrl = null;
+  producto.actualizadoEn = new Date();
+  await producto.save();
+
+  await eliminarObjetoR2(claveAnterior);
+  return serializarProducto(producto);
+};
