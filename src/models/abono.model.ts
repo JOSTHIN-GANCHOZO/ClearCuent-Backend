@@ -12,6 +12,8 @@ export class Abono extends Model {
   declare revisar: boolean;
   declare codigoComprobante: string | null;
   declare codigoProvisional: string | null;
+  declare comprobanteImagenUrl: string | null;
+  declare comprobanteImagenClave: string | null;
   declare estado: 'vigente' | 'anulado';
   declare motivoAnulacion: string | null;
   declare creadoEn: Date;
@@ -39,6 +41,16 @@ export const inicializarAbono = (sequelize: Sequelize): typeof Abono => {
         type: DataTypes.STRING(8),
         allowNull: true,
         field: 'codigo_provisional',
+      },
+      comprobanteImagenUrl: {
+        type: DataTypes.TEXT,
+        allowNull: true,
+        field: 'comprobante_imagen_url',
+      },
+      comprobanteImagenClave: {
+        type: DataTypes.STRING(255),
+        allowNull: true,
+        field: 'comprobante_imagen_clave',
       },
       motivoAnulacion: { type: DataTypes.STRING(500), allowNull: true, field: 'motivo_anulacion' },
       creadoEn: { type: DataTypes.DATE, allowNull: false, field: 'creado_en' },

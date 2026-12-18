@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+
+import { esProduccion } from '../config/entorno.js';
 
 export type MimeImagenProducto = 'image/jpeg' | 'image/png' | 'image/webp';
 
@@ -45,17 +49,40 @@ export class ErrorR2 extends Error {
   }
 }
 
-export const subirImagenProductoR2 = async (
+export const obtenerDirectorioUploadsLocal = (): string =>
+  path.resolve(process.cwd(), 'uploads');
+
+export const usaAlmacenamientoLocalDesarrollo = (): boolean =>
+  !esProduccion() && leerConfigR2() === null;
+
+const subirImagenR2 = async (
+  carpeta: string,
   usuarioId: string,
-  productoId: string,
+  entidadId: string,
   mimeType: MimeImagenProducto,
   contenido: Buffer,
 ): Promise<{ clave: string; url: string }> => {
   const config = leerConfigR2();
-  if (!config) throw new ErrorR2('r2_no_configurado');
-
   const ext = EXTENSION_POR_MIME[mimeType];
-  const clave = `productos/${usuarioId}/${productoId}-${randomUUID()}.${ext}`;
+  const clave = `${carpeta}/${usuarioId}/${entidadId}-${randomUUID()}.${ext}`;
+
+  if (!config) {
+    if (esProduccion()) {
+      throw new ErrorR2('r2_no_configurado');
+    }
+    const baseUploads = obtenerDirectorioUploadsLocal();
+    const destino = path.resolve(baseUploads, clave);
+    if (!destino.startsWith(baseUploads + path.sep)) {
+      throw new ErrorR2('r2_error');
+    }
+    await mkdir(path.dirname(destino), { recursive: true });
+    await writeFile(destino, contenido);
+    return {
+      clave,
+      url: `/api/v1/uploads/${clave}`,
+    };
+  }
+
   const cliente = crearClienteR2(config);
 
   try {
@@ -78,10 +105,35 @@ export const subirImagenProductoR2 = async (
   };
 };
 
+export const subirImagenProductoR2 = (
+  usuarioId: string,
+  productoId: string,
+  mimeType: MimeImagenProducto,
+  contenido: Buffer,
+): Promise<{ clave: string; url: string }> =>
+  subirImagenR2('productos', usuarioId, productoId, mimeType, contenido);
+
+export const subirComprobanteAbonoR2 = (
+  usuarioId: string,
+  abonoId: string,
+  mimeType: MimeImagenProducto,
+  contenido: Buffer,
+): Promise<{ clave: string; url: string }> =>
+  subirImagenR2('comprobantes', usuarioId, abonoId, mimeType, contenido);
+
 export const eliminarObjetoR2 = async (clave: string | null | undefined): Promise<void> => {
   if (!clave) return;
   const config = leerConfigR2();
-  if (!config) return;
+  if (!config) {
+    if (!esProduccion()) {
+      const baseUploads = obtenerDirectorioUploadsLocal();
+      const destino = path.resolve(baseUploads, clave);
+      if (destino.startsWith(baseUploads + path.sep)) {
+        await unlink(destino).catch(() => undefined);
+      }
+    }
+    return;
+  }
   const cliente = crearClienteR2(config);
   await cliente
     .send(
