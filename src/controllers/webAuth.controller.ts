@@ -3,11 +3,15 @@ import { z } from 'zod';
 
 import { esProduccion } from '../config/entorno.js';
 import {
+  actualizarCuentaWeb,
+  cambiarContrasenaWeb,
+  cerrarOtrasSesionesWeb,
   cerrarSesionWeb,
   crearContextoPreAuth,
   ErrorWebAuth,
   extraerCookies,
   loginWeb,
+  obtenerCuentaWeb,
   verificarSesionWeb,
 } from '../services/webAuth.service.js';
 
@@ -20,6 +24,35 @@ const loginWebSchema = z
     contrasena: z.string().min(1).max(200),
   })
   .strict();
+
+const zonaHorariaValida = (tz: string): boolean => {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const actualizarCuentaWebSchema = z
+  .object({
+    nombre: z.string().trim().min(2).max(120),
+    negocio: z.string().trim().min(2).max(120).optional(),
+    zonaHoraria: z.string().trim().min(3).max(80).refine(zonaHorariaValida),
+  })
+  .strict();
+
+const cambiarContrasenaWebSchema = z
+  .object({
+    contrasenaActual: z.string().min(1).max(200),
+    contrasenaNueva: z
+      .string()
+      .min(8)
+      .max(200)
+      .refine((v) => /[A-Z]/.test(v) && /[a-z]/.test(v) && /\d/.test(v)),
+  })
+  .strict()
+  .refine((d) => d.contrasenaActual !== d.contrasenaNueva);
 
 const opcionesCookie = (path: string, maxAgeMs: number) => ({
   httpOnly: true,
@@ -107,6 +140,79 @@ export const cerrarSesionWebControlador = async (
     await cerrarSesionWeb(cookies[COOKIE_SID_WEB], req.header('x-csrf-token'));
     res.clearCookie(COOKIE_SID_WEB, { path: '/api/v1' });
     res.status(204).send();
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const obtenerCuentaWebControlador = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const cookies = extraerCookies(req.header('cookie'));
+    res.status(200).json(await obtenerCuentaWeb(cookies[COOKIE_SID_WEB]));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const actualizarCuentaWebControlador = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const parsed = actualizarCuentaWebSchema.safeParse(req.body);
+  if (!parsed.success) {
+    next(new ErrorWebAuth('datos_invalidos'));
+    return;
+  }
+  try {
+    const cookies = extraerCookies(req.header('cookie'));
+    res.status(200).json(
+      await actualizarCuentaWeb(cookies[COOKIE_SID_WEB], req.header('x-csrf-token'), parsed.data),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const cambiarContrasenaWebControlador = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const parsed = cambiarContrasenaWebSchema.safeParse(req.body);
+  if (!parsed.success) {
+    next(new ErrorWebAuth('datos_invalidos'));
+    return;
+  }
+  try {
+    const cookies = extraerCookies(req.header('cookie'));
+    res.status(200).json(
+      await cambiarContrasenaWeb(
+        cookies[COOKIE_SID_WEB],
+        req.header('x-csrf-token'),
+        parsed.data.contrasenaActual,
+        parsed.data.contrasenaNueva,
+      ),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const cerrarOtrasSesionesWebControlador = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const cookies = extraerCookies(req.header('cookie'));
+    res.status(200).json(
+      await cerrarOtrasSesionesWeb(cookies[COOKIE_SID_WEB], req.header('x-csrf-token')),
+    );
   } catch (error) {
     next(error);
   }

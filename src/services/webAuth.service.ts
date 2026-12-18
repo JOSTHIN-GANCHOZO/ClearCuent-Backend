@@ -4,7 +4,7 @@ import argon2 from 'argon2';
 import { Op } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
-import { ContextoAuthWeb, IntentoAutenticacion, SesionWeb, Usuario } from '../models/index.js';
+import { ContextoAuthWeb, IntentoAutenticacion, Sesion, SesionWeb, Usuario } from '../models/index.js';
 import type { RolUsuario } from '../models/usuario.model.js';
 
 const DURACION_CONTEXTO_MS = 10 * 60 * 1000;
@@ -303,4 +303,126 @@ export const cerrarSesionWeb = async (
   sesion.revocadoEn = new Date();
   sesion.motivoRevocacion = 'logout';
   await sesion.save();
+};
+
+const revocarOtrasSesiones = async (
+  usuarioId: string,
+  sesionActualId: string,
+  motivo: string,
+): Promise<number> => {
+  const ahora = new Date();
+  const [webCerradas] = await SesionWeb.update(
+    { revocadoEn: ahora, motivoRevocacion: motivo },
+    {
+      where: {
+        usuarioId,
+        id: { [Op.ne]: sesionActualId },
+        revocadoEn: null,
+      },
+    },
+  );
+  const [movilCerradas] = await Sesion.update(
+    { revocadaEn: ahora },
+    {
+      where: {
+        usuarioId,
+        revocadaEn: null,
+      },
+    },
+  );
+  return webCerradas + movilCerradas;
+};
+
+export const obtenerCuentaWeb = async (cookieSid: string | undefined) => {
+  const sesion = await verificarSesionWeb(cookieSid, undefined, false, false);
+  const usuario = await Usuario.findByPk(sesion.usuarioId);
+  if (!usuario) throw new ErrorWebAuth('no_autenticado');
+  const ahora = new Date();
+  const [sesionesWebActivas, sesionesMovilActivas] = await Promise.all([
+    SesionWeb.count({
+      where: { usuarioId: usuario.id, revocadoEn: null, expiraEn: { [Op.gt]: ahora } },
+    }),
+    Sesion.count({
+      where: { usuarioId: usuario.id, revocadaEn: null, expiraEn: { [Op.gt]: ahora } },
+    }),
+  ]);
+  return {
+    usuario: {
+      id: usuario.id,
+      nombre: usuario.nombre,
+      negocio: usuario.negocio,
+      correo: usuario.correo,
+      zonaHoraria: usuario.zonaHoraria,
+      rol: usuario.rol,
+    },
+    sesionesActivas: sesionesWebActivas + sesionesMovilActivas,
+  };
+};
+
+export const actualizarCuentaWeb = async (
+  cookieSid: string | undefined,
+  headerCsrf: string | undefined,
+  datos: { nombre: string; negocio?: string | undefined; zonaHoraria: string },
+) => {
+  const sesion = await verificarSesionWeb(cookieSid, headerCsrf, true, false);
+  const usuario = await Usuario.findByPk(sesion.usuarioId);
+  if (!usuario) throw new ErrorWebAuth('no_autenticado');
+  usuario.nombre = datos.nombre.trim();
+  if (usuario.rol === 'MERCHANT' && datos.negocio !== undefined) {
+    usuario.negocio = datos.negocio.trim();
+  }
+  usuario.zonaHoraria = datos.zonaHoraria;
+  await usuario.save();
+  return {
+    usuario: {
+      id: usuario.id,
+      nombre: usuario.nombre,
+      negocio: usuario.negocio,
+      correo: usuario.correo,
+      zonaHoraria: usuario.zonaHoraria,
+      rol: usuario.rol,
+    },
+  };
+};
+
+export const cambiarContrasenaWeb = async (
+  cookieSid: string | undefined,
+  headerCsrf: string | undefined,
+  contrasenaActual: string,
+  contrasenaNueva: string,
+): Promise<{ sesionesRevocadas: number }> => {
+  const sesion = await verificarSesionWeb(cookieSid, headerCsrf, true, false);
+  const usuario = await Usuario.findByPk(sesion.usuarioId);
+  if (!usuario) throw new ErrorWebAuth('no_autenticado');
+
+  const valida = await argon2.verify(usuario.hashContrasena, contrasenaActual);
+  if (!valida) throw new ErrorWebAuth('credenciales_invalidas');
+
+  usuario.hashContrasena = await argon2.hash(contrasenaNueva, {
+    type: argon2.argon2id,
+    memoryCost: 65536,
+    timeCost: 3,
+    parallelism: 4,
+  });
+  await usuario.save();
+
+  const sesionesRevocadas = await revocarOtrasSesiones(
+    usuario.id,
+    sesion.sesionId,
+    'cambio_contrasena',
+  );
+  return { sesionesRevocadas };
+};
+
+export const cerrarOtrasSesionesWeb = async (
+  cookieSid: string | undefined,
+  headerCsrf: string | undefined,
+): Promise<{ sesionesRevocadas: number }> => {
+  const sesion = await verificarSesionWeb(cookieSid, headerCsrf, true, false);
+  const sesionesRevocadas = await revocarOtrasSesiones(
+    sesion.usuarioId,
+    sesion.sesionId,
+    'cierre_otras_sesiones',
+  );
+  return { sesionesRevocadas };
 };
