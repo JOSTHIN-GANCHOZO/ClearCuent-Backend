@@ -6,6 +6,7 @@ import { manejarErrores } from './middleware/error.middleware.js';
 import { exigirHttps } from './middleware/https.middleware.js';
 import { crearLimiteGlobal } from './middleware/rateLimit.middleware.js';
 import { crearAdminRouter } from './routes/admin.routes.js';
+import { crearAbonosRouter } from './routes/abonos.routes.js';
 import { crearAuthRouter } from './routes/auth.routes.js';
 import { crearClientesRouter } from './routes/clientes.routes.js';
 import { crearConfigRecordatoriosRouter } from './routes/configRecordatorios.routes.js';
@@ -17,6 +18,10 @@ import { crearRecordatoriosRouter } from './routes/recordatorios.routes.js';
 import { crearSyncRouter } from './routes/sync.routes.js';
 import { crearWebAuthRouter } from './routes/webAuth.routes.js';
 import { crearWebComercioRouter } from './routes/webComercio.routes.js';
+import {
+  obtenerDirectorioUploadsLocal,
+  usaAlmacenamientoLocalDesarrollo,
+} from './services/almacenamientoR2.service.js';
 
 export const crearApp = (): express.Express => {
   const app = express();
@@ -53,7 +58,11 @@ export const crearApp = (): express.Express => {
   app.use(exigirHttps);
   app.use(crearLimiteGlobal());
   app.use('/api/v1/sync', crearSyncRouter());
+  app.use('/api/v1/abonos', crearAbonosRouter());
   app.use('/api/v1/productos', crearProductosRouter());
+  if (usaAlmacenamientoLocalDesarrollo()) {
+    app.use('/api/v1/uploads', express.static(obtenerDirectorioUploadsLocal()));
+  }
   app.use(express.json());
   app.use('/api/v1/auth', crearAuthRouter());
   app.use('/api/v1/web/auth', crearWebAuthRouter());

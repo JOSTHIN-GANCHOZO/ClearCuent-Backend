@@ -11,6 +11,7 @@ import {
   Cuota,
   Egreso,
   OperacionSync,
+  Producto,
   Usuario,
   Venta,
   VentaItem,
@@ -98,6 +99,31 @@ const generarCodigoComprobanteDefinitivo = async (
   return String(siguiente).padStart(6, '0');
 };
 
+const validarProductosDeItems = async (
+  usuarioId: string,
+  items: readonly { producto_id?: string | undefined }[],
+  idOperacion: string,
+  transaction: Transaction,
+): Promise<ResultadoOperacion | null> => {
+  const idsProductos = Array.from(
+    new Set(
+      items
+        .map((item) => item.producto_id)
+        .filter((id): id is string => typeof id === 'string'),
+    ),
+  );
+  if (idsProductos.length === 0) return null;
+  const productos = await Producto.findAll({
+    attributes: ['id'],
+    where: { id: idsProductos, usuarioId },
+    transaction,
+  });
+  if (productos.length !== idsProductos.length) {
+    return resultadoRechazado(idOperacion, 'datos_invalidos', 'Producto no disponible');
+  }
+  return null;
+};
+
 const procesarVentaCredito = async (
   usuarioId: string,
   operacion: OperacionVentaCredito,
@@ -110,13 +136,13 @@ const procesarVentaCredito = async (
   });
   if (!cliente)
     return dependenciaPendiente(operacion.id_operacion);
-  if (datos.items.some((item) => item.producto_id !== undefined)) {
-    return resultadoRechazado(
-      operacion.id_operacion,
-      'datos_invalidos',
-      'Esta etapa admite únicamente ítems manuales',
-    );
-  }
+  const rechazoProducto = await validarProductosDeItems(
+    usuarioId,
+    datos.items,
+    operacion.id_operacion,
+    transaction,
+  );
+  if (rechazoProducto) return rechazoProducto;
   const idsItems = new Set(datos.items.map(({ id }) => id));
   const idsCuotas = new Set(datos.cuotas.map(({ id }) => id));
   const numerosCuotas = new Set(datos.cuotas.map(({ numero }) => numero));
@@ -228,7 +254,7 @@ const procesarVentaCredito = async (
       id: item.id,
       usuarioId,
       ventaId: operacion.entidad_id,
-      productoId: null,
+      productoId: item.producto_id ?? null,
       concepto: item.concepto,
       cantidad: item.cantidad,
       precioUnitario: item.precio_unitario,
@@ -327,7 +353,7 @@ const procesarVentaCredito = async (
         id: item.id,
         usuario_id: usuarioId,
         venta_id: operacion.entidad_id,
-        producto_id: null,
+        producto_id: item.producto_id ?? null,
         concepto: item.concepto,
         cantidad: item.cantidad,
         precio_unitario: item.precio_unitario,
@@ -389,13 +415,13 @@ const procesarVentaContado = async (
     if (!cliente)
       return dependenciaPendiente(operacion.id_operacion);
   }
-  if (datos.items.some((item) => item.producto_id !== undefined)) {
-    return resultadoRechazado(
-      operacion.id_operacion,
-      'datos_invalidos',
-      'Esta etapa admite únicamente ítems manuales',
-    );
-  }
+  const rechazoProducto = await validarProductosDeItems(
+    usuarioId,
+    datos.items,
+    operacion.id_operacion,
+    transaction,
+  );
+  if (rechazoProducto) return rechazoProducto;
   const idsItems = new Set(datos.items.map(({ id }) => id));
   if (idsItems.size !== datos.items.length) {
     return resultadoRechazado(
@@ -468,7 +494,7 @@ const procesarVentaContado = async (
       id: item.id,
       usuarioId,
       ventaId: operacion.entidad_id,
-      productoId: null,
+      productoId: item.producto_id ?? null,
       concepto: item.concepto,
       cantidad: item.cantidad,
       precioUnitario: item.precio_unitario,
@@ -537,7 +563,7 @@ const procesarVentaContado = async (
         id: item.id,
         usuario_id: usuarioId,
         venta_id: operacion.entidad_id,
-        producto_id: null,
+        producto_id: item.producto_id ?? null,
         concepto: item.concepto,
         cantidad: item.cantidad,
         precio_unitario: item.precio_unitario,
@@ -1579,7 +1605,8 @@ export const obtenerCambiosClientes = async (
        SELECT id, actualizado_en, 'abonos', 5,
          jsonb_build_object('id',id,'usuario_id',usuario_id,'venta_id',venta_id,'monto',monto,'fecha',fecha,
            'metodo_pago',metodo_pago,'referencia',referencia,'tipo',tipo,'revisar',revisar,
-           'codigo_comprobante',codigo_comprobante,'codigo_provisional',codigo_provisional,'estado',estado,
+           'codigo_comprobante',codigo_comprobante,'codigo_provisional',codigo_provisional,
+           'comprobante_imagen_url',comprobante_imagen_url,'estado',estado,
            'motivo_anulacion',motivo_anulacion,'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
        FROM abonos WHERE usuario_id=:usuarioId
