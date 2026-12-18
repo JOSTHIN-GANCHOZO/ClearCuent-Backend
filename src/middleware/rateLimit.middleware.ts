@@ -46,7 +46,11 @@ const responderLimiteRecuperacion = (res: Response, segundos: number): void => {
 };
 
 export const crearLimiteGlobal = () =>
-  rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, ...opcionesComunes });
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: process.env.NODE_ENV === 'test' ? 100 : 1200,
+    ...opcionesComunes,
+  });
 
 export const crearLimiteAuth = () =>
   rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, ...opcionesComunes });
