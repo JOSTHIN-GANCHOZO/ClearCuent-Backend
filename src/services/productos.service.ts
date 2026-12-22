@@ -22,6 +22,11 @@ export const serializarProducto = (producto: Producto) => ({
   precio: Number(producto.precio),
   categoria: producto.categoria,
   activo: producto.activo,
+  stock: producto.stock === null || producto.stock === undefined ? null : Number(producto.stock),
+  stock_minimo:
+    producto.stockMinimo === null || producto.stockMinimo === undefined
+      ? null
+      : Number(producto.stockMinimo),
   imagen_url: producto.imagenUrl,
   creado_en: producto.creadoEn.toISOString(),
   actualizado_en: producto.actualizadoEn.toISOString(),
@@ -56,7 +61,13 @@ export const listarProductos = async (
 
 export const crearProducto = async (
   usuarioId: string,
-  datos: { nombre: string; precio: number; categoria?: string | null | undefined },
+  datos: {
+    nombre: string;
+    precio: number;
+    categoria?: string | null | undefined;
+    stock?: number | null | undefined;
+    stock_minimo?: number | null | undefined;
+  },
 ) => {
   const ahora = new Date();
   const producto = await Producto.create({
@@ -66,6 +77,8 @@ export const crearProducto = async (
     precio: datos.precio,
     categoria: datos.categoria?.trim() || null,
     activo: true,
+    stock: datos.stock ?? null,
+    stockMinimo: datos.stock !== null && datos.stock !== undefined ? (datos.stock_minimo ?? null) : null,
     imagenClave: null,
     imagenUrl: null,
     creadoEn: ahora,
@@ -76,7 +89,13 @@ export const crearProducto = async (
 
 export const importarProductos = async (
   usuarioId: string,
-  items: { nombre: string; precio: number; categoria?: string | null | undefined }[],
+  items: {
+    nombre: string;
+    precio: number;
+    categoria?: string | null | undefined;
+    stock?: number | null | undefined;
+    stock_minimo?: number | null | undefined;
+  }[],
 ) => {
   const ahora = new Date();
   const creados = await obtenerBaseDatos().transaction(async (transaction) => {
@@ -87,6 +106,8 @@ export const importarProductos = async (
       precio: item.precio,
       categoria: item.categoria?.trim() || null,
       activo: true,
+      stock: item.stock ?? null,
+      stockMinimo: item.stock !== null && item.stock !== undefined ? (item.stock_minimo ?? null) : null,
       imagenClave: null,
       imagenUrl: null,
       creadoEn: ahora,
@@ -105,6 +126,8 @@ export const editarProducto = async (
     precio?: number | undefined;
     categoria?: string | null | undefined;
     activo?: boolean | undefined;
+    stock?: number | null | undefined;
+    stock_minimo?: number | null | undefined;
   },
 ) => {
   const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
@@ -114,6 +137,13 @@ export const editarProducto = async (
   if (datos.precio !== undefined) producto.precio = datos.precio;
   if (datos.categoria !== undefined) producto.categoria = datos.categoria?.trim() || null;
   if (datos.activo !== undefined) producto.activo = datos.activo;
+  if (datos.stock !== undefined) {
+    producto.stock = datos.stock;
+    if (datos.stock === null) producto.stockMinimo = null;
+  }
+  if (datos.stock_minimo !== undefined && producto.stock !== null) {
+    producto.stockMinimo = datos.stock_minimo;
+  }
   producto.actualizadoEn = new Date();
 
   await producto.save();

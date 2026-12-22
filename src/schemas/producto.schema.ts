@@ -7,6 +7,14 @@ const enteroPositivo = z
   .positive('El precio debe ser mayor a cero')
   .max(Number.MAX_SAFE_INTEGER, 'El precio excede el límite permitido');
 
+const stockOpcional = z
+  .number({ message: 'El stock debe ser numérico entero' })
+  .int('El stock debe ser un número entero')
+  .min(0, 'El stock no puede ser negativo')
+  .max(2147483647, 'El stock excede el límite permitido')
+  .nullable()
+  .optional();
+
 export const crearProductoSchema = z
   .object({
     nombre: z
@@ -22,6 +30,8 @@ export const crearProductoSchema = z
       .max(80, 'La categoría no puede superar los 80 caracteres')
       .nullable()
       .optional(),
+    stock: stockOpcional,
+    stock_minimo: stockOpcional,
   })
   .strict();
 
@@ -42,6 +52,8 @@ export const editarProductoSchema = z
       .nullable()
       .optional(),
     activo: z.boolean().optional(),
+    stock: stockOpcional,
+    stock_minimo: stockOpcional,
   })
   .strict()
   .refine(
@@ -49,7 +61,9 @@ export const editarProductoSchema = z
       datos.nombre !== undefined ||
       datos.precio !== undefined ||
       datos.categoria !== undefined ||
-      datos.activo !== undefined,
+      datos.activo !== undefined ||
+      datos.stock !== undefined ||
+      datos.stock_minimo !== undefined,
     'Debes enviar al menos un campo para actualizar',
   );
 

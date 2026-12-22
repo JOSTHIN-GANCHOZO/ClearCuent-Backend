@@ -7,6 +7,8 @@ export class Producto extends Model {
   declare precio: number;
   declare categoria: string | null;
   declare activo: boolean;
+  declare stock: number | null;
+  declare stockMinimo: number | null;
   declare imagenClave: string | null;
   declare imagenUrl: string | null;
   declare creadoEn: Date;
@@ -23,6 +25,8 @@ export const inicializarProducto = (sequelize: Sequelize): typeof Producto => {
       precio: { type: DataTypes.BIGINT, allowNull: false },
       categoria: { type: DataTypes.STRING(80), allowNull: true },
       activo: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+      stock: { type: DataTypes.INTEGER, allowNull: true },
+      stockMinimo: { type: DataTypes.INTEGER, allowNull: true, field: 'stock_minimo' },
       imagenClave: { type: DataTypes.STRING(255), allowNull: true, field: 'imagen_clave' },
       imagenUrl: { type: DataTypes.TEXT, allowNull: true, field: 'imagen_url' },
       creadoEn: { type: DataTypes.DATE, allowNull: false, field: 'creado_en' },

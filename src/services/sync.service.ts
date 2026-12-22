@@ -38,6 +38,47 @@ type ResultadoOperacion = {
 };
 
 type EntradaOperacion = PushSyncEntrada['operaciones'][number];
+
+type ItemStockSync = {
+  producto_id?: string | undefined;
+  cantidad: number;
+};
+
+async function ajustarStockProductos(
+  usuarioId: string,
+  items: ItemStockSync[],
+  accion: 'descontar' | 'devolver',
+  ahora: Date,
+  transaction: Transaction,
+): Promise<void> {
+  const cantidadesPorProducto = new Map<string, number>();
+  for (const item of items) {
+    if (!item.producto_id || item.cantidad <= 0) continue;
+    cantidadesPorProducto.set(
+      item.producto_id,
+      (cantidadesPorProducto.get(item.producto_id) ?? 0) + item.cantidad,
+    );
+  }
+  if (cantidadesPorProducto.size === 0) return;
+
+  const baseDatos = obtenerBaseDatos();
+  for (const [productoId, cantidad] of cantidadesPorProducto.entries()) {
+    const expresion =
+      accion === 'descontar'
+        ? 'GREATEST(0, stock - :cantidad)'
+        : 'stock + :cantidad';
+    await baseDatos.query(
+      `UPDATE productos
+       SET stock = ${expresion}, actualizado_en = :ahora
+       WHERE id = :productoId AND usuario_id = :usuarioId AND stock IS NOT NULL`,
+      {
+        replacements: { cantidad, ahora, productoId, usuarioId },
+        type: QueryTypes.UPDATE,
+        transaction,
+      },
+    );
+  }
+}
 type OperacionVenta = Extract<EntradaOperacion, { tipo: 'venta.crear' }>;
 type DatosVentaCredito = Extract<OperacionVenta['datos'], { modalidad: 'credito' }>;
 type DatosVentaContado = Extract<OperacionVenta['datos'], { modalidad: 'contado' }>;
@@ -263,6 +304,7 @@ const procesarVentaCredito = async (
     })),
     { transaction },
   );
+  await ajustarStockProductos(usuarioId, datos.items, 'descontar', ahora, transaction);
   const cuotaPorNumero = new Map(datos.cuotas.map((cuota) => [cuota.numero, cuota]));
   await Cuota.bulkCreate(
     cronograma.map((cuota) => ({
@@ -503,6 +545,7 @@ const procesarVentaContado = async (
     })),
     { transaction },
   );
+  await ajustarStockProductos(usuarioId, datos.items, 'descontar', ahora, transaction);
   // RF-16 CA4; RN 5.3.3: el pago se guarda como Abono de tipo contado, sin cuotas.
   await Abono.create(
     {
@@ -745,6 +788,18 @@ const procesarVentaAnular = async (
   venta.motivoAnulacion = operacion.datos.motivo;
   venta.actualizadoEn = ahora;
   await venta.save({ transaction });
+  const itemsVenta = await VentaItem.findAll({
+    attributes: ['productoId', 'cantidad'],
+    where: { usuarioId, ventaId: venta.id },
+    transaction,
+  });
+  await ajustarStockProductos(
+    usuarioId,
+    itemsVenta.map((item) => ({ producto_id: item.productoId ?? undefined, cantidad: item.cantidad })),
+    'devolver',
+    ahora,
+    transaction,
+  );
 
   for (const abono of abonos) {
     if (abono.estado === 'vigente') {
@@ -1645,6 +1700,7 @@ export const obtenerCambiosClientes = async (
        SELECT id, actualizado_en, 'productos', 10,
          jsonb_build_object('id',id,'usuario_id',usuario_id,'nombre',nombre,'precio',precio,
            'categoria',categoria,'activo',activo,'imagen_url',imagen_url,
+           'stock',stock,'stock_minimo',stock_minimo,
            'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
        FROM productos WHERE usuario_id=:usuarioId
