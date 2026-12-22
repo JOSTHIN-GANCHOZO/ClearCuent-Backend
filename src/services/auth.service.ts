@@ -5,6 +5,7 @@ import { UniqueConstraintError, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
+  Abono,
   Dispositivo,
   IntentoAutenticacion,
   Producto,
@@ -715,9 +716,15 @@ export const eliminarCuenta = async (
       where: { usuarioId: usuario.id },
       transaction,
     });
-    const claves = productosConImagen
-      .map((p) => p.imagenClave)
-      .filter((clave): clave is string => Boolean(clave));
+    const abonosConComprobante = await Abono.findAll({
+      attributes: ['comprobanteImagenClave'],
+      where: { usuarioId: usuario.id },
+      transaction,
+    });
+    const claves = [
+      ...productosConImagen.map((p) => p.imagenClave),
+      ...abonosConComprobante.map((a) => a.comprobanteImagenClave),
+    ].filter((clave): clave is string => Boolean(clave));
 
     const correoUsuario = usuario.correo;
     // Esquema v1: operaciones_sync y dispositivos tienen FK diferida; se eliminan antes.
@@ -732,10 +739,14 @@ export const eliminarCuenta = async (
       'DELETE FROM codigos_recuperacion WHERE usuario_id = :usuarioId',
       { replacements: { usuarioId: usuario.id }, transaction },
     );
-    await obtenerBaseDatos().query(
-      'DELETE FROM verificaciones_correo WHERE correo = :correo',
-      { replacements: { correo: correoUsuario }, transaction },
-    );
+    await VerificacionCorreo.destroy({
+      where: { correoHmac: crearHmacCorreo(correoUsuario) },
+      transaction,
+    });
+    await VerificacionCorreo.destroy({
+      where: { usuarioId: usuario.id },
+      transaction,
+    });
     await usuario.destroy({ transaction });
     return { correo: correoUsuario, clavesImagenes: claves };
   });
