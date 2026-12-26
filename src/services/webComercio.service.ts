@@ -175,25 +175,45 @@ export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: st
     raw: true,
   });
 
-  const ventasActivas = await Venta.findAll({
-    attributes: ['id', 'clienteId', 'total'],
-    where: {
-      usuarioId,
-      modalidad: 'credito',
-      estado: { [Op.in]: ['pendiente', 'abonada', 'vencida'] },
-    },
-    raw: true,
-  });
+  const [ventasActivas, ventasCreditoTodas] = await Promise.all([
+    Venta.findAll({
+      attributes: ['id', 'clienteId', 'total'],
+      where: {
+        usuarioId,
+        modalidad: 'credito',
+        estado: { [Op.in]: ['pendiente', 'abonada', 'vencida'] },
+      },
+      raw: true,
+    }),
+    Venta.findAll({
+      attributes: ['id', 'clienteId', 'estado'],
+      where: {
+        usuarioId,
+        modalidad: 'credito',
+        estado: { [Op.ne]: 'anulada' },
+      },
+      raw: true,
+    }),
+  ]);
 
   const idsVentas = ventasActivas.map((v) => v.id);
-  const abonos =
+  const idsVentasCredito = ventasCreditoTodas.map((v) => v.id);
+  const [abonos, cuotasCredito] = await Promise.all([
     idsVentas.length > 0
-      ? await Abono.findAll({
+      ? Abono.findAll({
           attributes: ['ventaId', 'monto'],
           where: { usuarioId, ventaId: { [Op.in]: idsVentas }, estado: 'vigente' },
           raw: true,
         })
-      : [];
+      : [],
+    idsVentasCredito.length > 0
+      ? Cuota.findAll({
+          attributes: ['ventaId', 'estado', 'fechaVencimiento', 'actualizadoEn'],
+          where: { usuarioId, ventaId: { [Op.in]: idsVentasCredito } },
+          raw: true,
+        })
+      : [],
+  ]);
 
   const pagadoPorVenta = new Map<string, number>();
   for (const a of abonos) {
@@ -209,6 +229,39 @@ export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: st
     creditosPorCliente.set(v.clienteId, (creditosPorCliente.get(v.clienteId) ?? 0) + 1);
   }
 
+  const clientePorVenta = new Map<string, string>();
+  const tieneCreditoPorCliente = new Set<string>();
+  for (const v of ventasCreditoTodas) {
+    if (!v.clienteId) continue;
+    clientePorVenta.set(v.id, v.clienteId);
+    tieneCreditoPorCliente.add(v.clienteId);
+  }
+
+  const hoy = new Date().toISOString().slice(0, 10);
+  const tieneVencidaPorCliente = new Set<string>();
+  const tuvoAtrasoPorCliente = new Set<string>();
+  for (const q of cuotasCredito) {
+    const cId = clientePorVenta.get(q.ventaId);
+    if (!cId) continue;
+    if (q.estado === 'vencida' || (q.estado !== 'pagada' && q.fechaVencimiento < hoy)) {
+      tieneVencidaPorCliente.add(cId);
+    } else if (q.estado === 'pagada' && q.actualizadoEn) {
+      const fechaPago = new Date(q.actualizadoEn).toISOString().slice(0, 10);
+      if (fechaPago > q.fechaVencimiento) {
+        tuvoAtrasoPorCliente.add(cId);
+      }
+    }
+  }
+
+  const obtenerComportamiento = (
+    cId: string,
+  ): 'puntual' | 'con_atrasos' | 'moroso' | 'sin_creditos' => {
+    if (!tieneCreditoPorCliente.has(cId)) return 'sin_creditos';
+    if (tieneVencidaPorCliente.has(cId)) return 'moroso';
+    if (tuvoAtrasoPorCliente.has(cId)) return 'con_atrasos';
+    return 'puntual';
+  };
+
   return clientes.map((c) => ({
     id: c.id,
     nombre: c.nombre,
@@ -216,6 +269,9 @@ export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: st
     direccion: c.direccion,
     notas: c.notas,
     recordatoriosActivos: Boolean(c.recordatoriosActivos),
+    limiteCredito:
+      c.limiteCredito === null || c.limiteCredito === undefined ? null : Number(c.limiteCredito),
+    comportamientoPago: obtenerComportamiento(c.id),
     saldoPendiente: saldoPorCliente.get(c.id) ?? 0,
     creditosActivos: creditosPorCliente.get(c.id) ?? 0,
     actualizadoEn: new Date(c.actualizadoEn).toISOString(),
@@ -230,6 +286,7 @@ export const crearClienteComercioWeb = async (
     direccion?: string | null | undefined;
     notas?: string | null | undefined;
     recordatoriosActivos?: boolean | undefined;
+    limiteCredito?: number | null | undefined;
   },
 ) => {
   const ahora = new Date();
@@ -241,6 +298,7 @@ export const crearClienteComercioWeb = async (
     direccion: datos.direccion ?? null,
     notas: datos.notas ?? null,
     recordatoriosActivos: datos.recordatoriosActivos ?? true,
+    limiteCredito: datos.limiteCredito ?? null,
     creadoEn: ahora,
     actualizadoEn: ahora,
   });
@@ -252,6 +310,11 @@ export const crearClienteComercioWeb = async (
     direccion: creado.direccion,
     notas: creado.notas,
     recordatoriosActivos: creado.recordatoriosActivos,
+    limiteCredito:
+      creado.limiteCredito === null || creado.limiteCredito === undefined
+        ? null
+        : Number(creado.limiteCredito),
+    comportamientoPago: 'sin_creditos' as const,
     saldoPendiente: 0,
     creditosActivos: 0,
     actualizadoEn: creado.actualizadoEn.toISOString(),

@@ -1485,6 +1485,7 @@ const procesarOperacion = async (
         telefono: operacion.datos.telefono,
         direccion: operacion.datos.direccion ?? null,
         notas: operacion.datos.notas ?? null,
+        limiteCredito: operacion.datos.limite_credito ?? null,
       },
       { transaction },
     );
@@ -1639,6 +1640,7 @@ export const obtenerCambiosClientes = async (
        SELECT id, actualizado_en, 'clientes'::text AS tipo_entidad, 1 AS orden,
          jsonb_build_object('id',id,'usuario_id',usuario_id,'nombre',nombre,'telefono',telefono,
            'direccion',direccion,'notas',notas,'recordatorios_activos',recordatorios_activos,
+           'limite_credito',limite_credito,
            'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP})) AS registro
        FROM clientes WHERE usuario_id=:usuarioId
@@ -1706,8 +1708,8 @@ export const obtenerCambiosClientes = async (
        FROM config_recordatorios WHERE usuario_id=:usuarioId
        UNION ALL
        SELECT id, actualizado_en, 'productos', 10,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'nombre',nombre,'precio',precio,
-           'categoria',categoria,'activo',activo,'imagen_url',imagen_url,
+         jsonb_build_object('id',id,'usuario_id',usuario_id,'codigo',codigo,'nombre',nombre,'precio',precio,
+           'precio_costo',precio_costo,'categoria',categoria,'activo',activo,'imagen_url',imagen_url,
            'stock',stock,'stock_minimo',stock_minimo,
            'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
            'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))

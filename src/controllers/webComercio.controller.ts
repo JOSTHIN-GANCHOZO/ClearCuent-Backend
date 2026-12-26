@@ -43,6 +43,13 @@ const crearClienteWebSchema = z
       .nullable()
       .optional(),
     recordatoriosActivos: z.boolean().optional(),
+    limiteCredito: z
+      .number({ message: 'El límite de crédito debe ser numérico en centavos' })
+      .int('El límite de crédito debe expresarse en centavos enteros')
+      .min(0, 'El límite de crédito no puede ser negativo')
+      .max(Number.MAX_SAFE_INTEGER)
+      .nullable()
+      .optional(),
   })
   .strict();
 

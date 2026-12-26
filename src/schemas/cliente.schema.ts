@@ -13,12 +13,21 @@ export const telefonoSchema = z
     return telefono?.isValid() === true && telefono.number === valor;
   }, 'El teléfono debe ser válido y estar normalizado en formato internacional');
 
+const limiteCreditoOpcional = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER)
+  .nullable()
+  .optional();
+
 export const datosClienteSchema = z
   .object({
     nombre: textoObligatorio(120),
     telefono: telefonoSchema,
     direccion: textoOpcional(300).optional(),
     notas: textoOpcional(1000).optional(),
+    limite_credito: limiteCreditoOpcional,
   })
   .strict();
 
@@ -30,6 +39,7 @@ export const editarClienteSchema = z
     notas: textoOpcional(1000).optional(),
     // RF-14 CA1-CA3: configuración por cliente; requiere conexión (RN 5.6.7).
     recordatorios_activos: z.boolean().optional(),
+    limite_credito: limiteCreditoOpcional,
   })
   .strict()
   .refine((datos) => Object.keys(datos).length > 0, 'Debe enviarse al menos un campo');
