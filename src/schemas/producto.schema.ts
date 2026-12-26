@@ -15,14 +15,32 @@ const stockOpcional = z
   .nullable()
   .optional();
 
+const codigoOpcional = z
+  .string()
+  .trim()
+  .max(60, 'El código no puede superar los 60 caracteres')
+  .transform((v) => (v.length === 0 ? null : v))
+  .nullable()
+  .optional();
+
+const costoOpcional = z
+  .number({ message: 'El precio de importe debe ser numérico en centavos' })
+  .int('El precio de importe debe expresarse en centavos enteros')
+  .min(0, 'El precio de importe no puede ser negativo')
+  .max(Number.MAX_SAFE_INTEGER, 'El precio de importe excede el límite permitido')
+  .nullable()
+  .optional();
+
 export const crearProductoSchema = z
   .object({
+    codigo: codigoOpcional,
     nombre: z
       .string({ message: 'El nombre es obligatorio' })
       .trim()
       .min(1, 'El nombre no puede estar vacío')
       .max(120, 'El nombre no puede superar los 120 caracteres'),
     precio: enteroPositivo,
+    precio_costo: costoOpcional,
     categoria: z
       .string()
       .trim()
@@ -37,6 +55,7 @@ export const crearProductoSchema = z
 
 export const editarProductoSchema = z
   .object({
+    codigo: codigoOpcional,
     nombre: z
       .string()
       .trim()
@@ -44,6 +63,7 @@ export const editarProductoSchema = z
       .max(120, 'El nombre no puede superar los 120 caracteres')
       .optional(),
     precio: enteroPositivo.optional(),
+    precio_costo: costoOpcional,
     categoria: z
       .string()
       .trim()
@@ -58,8 +78,10 @@ export const editarProductoSchema = z
   .strict()
   .refine(
     (datos) =>
+      datos.codigo !== undefined ||
       datos.nombre !== undefined ||
       datos.precio !== undefined ||
+      datos.precio_costo !== undefined ||
       datos.categoria !== undefined ||
       datos.activo !== undefined ||
       datos.stock !== undefined ||

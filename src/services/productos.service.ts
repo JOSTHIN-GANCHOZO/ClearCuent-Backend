@@ -10,7 +10,9 @@ import {
 } from './almacenamientoR2.service.js';
 
 export class ErrorProducto extends Error {
-  constructor(public readonly codigo: 'producto_no_disponible' | 'producto_con_ventas') {
+  constructor(
+    public readonly codigo: 'producto_no_disponible' | 'producto_con_ventas' | 'codigo_duplicado',
+  ) {
     super(codigo);
   }
 }
@@ -18,8 +20,13 @@ export class ErrorProducto extends Error {
 export const serializarProducto = (producto: Producto) => ({
   id: producto.id,
   usuario_id: producto.usuarioId,
+  codigo: producto.codigo ?? null,
   nombre: producto.nombre,
   precio: Number(producto.precio),
+  precio_costo:
+    producto.precioCosto === null || producto.precioCosto === undefined
+      ? null
+      : Number(producto.precioCosto),
   categoria: producto.categoria,
   activo: producto.activo,
   stock: producto.stock === null || producto.stock === undefined ? null : Number(producto.stock),
@@ -45,7 +52,11 @@ export const listarProductos = async (
   if (filtros.estado === 'inactivos') where.activo = false;
   if (filtros.categoria?.trim()) where.categoria = filtros.categoria.trim();
   if (filtros.busqueda?.trim()) {
-    where.nombre = { [Op.iLike]: `%${filtros.busqueda.trim()}%` };
+    const patron = `%${filtros.busqueda.trim()}%`;
+    where[Op.or as unknown as string] = [
+      { nombre: { [Op.iLike]: patron } },
+      { codigo: { [Op.iLike]: patron } },
+    ];
   }
 
   const filas = await Producto.findAll({
@@ -59,22 +70,46 @@ export const listarProductos = async (
   return filas.map(serializarProducto);
 };
 
+const verificarCodigoUnico = async (
+  usuarioId: string,
+  codigo: string | null | undefined,
+  excluirId?: string,
+): Promise<string | null> => {
+  const limpio = codigo?.trim() || null;
+  if (!limpio) return null;
+  const existente = await Producto.findOne({
+    attributes: ['id'],
+    where: {
+      usuarioId,
+      codigo: { [Op.iLike]: limpio },
+      ...(excluirId ? { id: { [Op.ne]: excluirId } } : {}),
+    },
+  });
+  if (existente) throw new ErrorProducto('codigo_duplicado');
+  return limpio;
+};
+
 export const crearProducto = async (
   usuarioId: string,
   datos: {
+    codigo?: string | null | undefined;
     nombre: string;
     precio: number;
+    precio_costo?: number | null | undefined;
     categoria?: string | null | undefined;
     stock?: number | null | undefined;
     stock_minimo?: number | null | undefined;
   },
 ) => {
+  const codigoLimpio = await verificarCodigoUnico(usuarioId, datos.codigo);
   const ahora = new Date();
   const producto = await Producto.create({
     id: randomUUID(),
     usuarioId,
+    codigo: codigoLimpio,
     nombre: datos.nombre.trim(),
     precio: datos.precio,
+    precioCosto: datos.precio_costo ?? null,
     categoria: datos.categoria?.trim() || null,
     activo: true,
     stock: datos.stock ?? null,
@@ -90,8 +125,10 @@ export const crearProducto = async (
 export const importarProductos = async (
   usuarioId: string,
   items: {
+    codigo?: string | null | undefined;
     nombre: string;
     precio: number;
+    precio_costo?: number | null | undefined;
     categoria?: string | null | undefined;
     stock?: number | null | undefined;
     stock_minimo?: number | null | undefined;
@@ -102,8 +139,10 @@ export const importarProductos = async (
     const registros = items.map((item) => ({
       id: randomUUID(),
       usuarioId,
+      codigo: item.codigo?.trim() || null,
       nombre: item.nombre.trim(),
       precio: item.precio,
+      precioCosto: item.precio_costo ?? null,
       categoria: item.categoria?.trim() || null,
       activo: true,
       stock: item.stock ?? null,
@@ -122,8 +161,10 @@ export const editarProducto = async (
   usuarioId: string,
   productoId: string,
   datos: {
+    codigo?: string | null | undefined;
     nombre?: string | undefined;
     precio?: number | undefined;
+    precio_costo?: number | null | undefined;
     categoria?: string | null | undefined;
     activo?: boolean | undefined;
     stock?: number | null | undefined;
@@ -133,8 +174,12 @@ export const editarProducto = async (
   const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
   if (!producto) throw new ErrorProducto('producto_no_disponible');
 
+  if (datos.codigo !== undefined) {
+    producto.codigo = await verificarCodigoUnico(usuarioId, datos.codigo, productoId);
+  }
   if (datos.nombre !== undefined) producto.nombre = datos.nombre.trim();
   if (datos.precio !== undefined) producto.precio = datos.precio;
+  if (datos.precio_costo !== undefined) producto.precioCosto = datos.precio_costo;
   if (datos.categoria !== undefined) producto.categoria = datos.categoria?.trim() || null;
   if (datos.activo !== undefined) producto.activo = datos.activo;
   if (datos.stock !== undefined) {

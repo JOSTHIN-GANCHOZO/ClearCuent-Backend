@@ -127,6 +127,16 @@ export const manejarErrores = (
   }
 
   if (error instanceof ErrorProducto) {
+    if (error.codigo === 'codigo_duplicado') {
+      res.status(409).json({
+        error: {
+          codigo: error.codigo,
+          mensaje: 'Ya existe otro producto con ese código en tu catálogo',
+          detalles: [],
+        },
+      });
+      return;
+    }
     if (error.codigo === 'producto_con_ventas') {
       res.status(409).json({
         error: {
