@@ -333,19 +333,54 @@ const revocarOtrasSesiones = async (
   return webCerradas + movilCerradas;
 };
 
+export type SesionActivaDetalle = {
+  id: string;
+  tipo: 'web' | 'movil';
+  actual: boolean;
+  etiqueta: string;
+  creadoEn: string;
+  expiraEn: string;
+  ultimaActividad: string;
+};
+
 export const obtenerCuentaWeb = async (cookieSid: string | undefined) => {
   const sesion = await verificarSesionWeb(cookieSid, undefined, false, false);
   const usuario = await Usuario.findByPk(sesion.usuarioId);
   if (!usuario) throw new ErrorWebAuth('no_autenticado');
   const ahora = new Date();
-  const [sesionesWebActivas, sesionesMovilActivas] = await Promise.all([
-    SesionWeb.count({
+  const [sesionesWeb, sesionesMovil] = await Promise.all([
+    SesionWeb.findAll({
       where: { usuarioId: usuario.id, revocadoEn: null, expiraEn: { [Op.gt]: ahora } },
+      order: [['creadoEn', 'DESC']],
     }),
-    Sesion.count({
+    Sesion.findAll({
       where: { usuarioId: usuario.id, revocadaEn: null, expiraEn: { [Op.gt]: ahora } },
+      order: [['actualizadoEn', 'DESC']],
     }),
   ]);
+  const sesiones: SesionActivaDetalle[] = [
+    ...sesionesWeb.map((s) => ({
+      id: s.id,
+      tipo: 'web' as const,
+      actual: s.id === sesion.sesionId,
+      etiqueta: s.id === sesion.sesionId ? 'Este navegador (sesión actual)' : 'Navegador web',
+      creadoEn: s.creadoEn.toISOString(),
+      expiraEn: s.expiraEn.toISOString(),
+      ultimaActividad: s.creadoEn.toISOString(),
+    })),
+    ...sesionesMovil.map((s) => ({
+      id: s.id,
+      tipo: 'movil' as const,
+      actual: false,
+      etiqueta: `App móvil · ${s.dispositivoId.slice(0, 8)}`,
+      creadoEn: s.creadoEn.toISOString(),
+      expiraEn: s.expiraEn.toISOString(),
+      ultimaActividad: s.actualizadoEn.toISOString(),
+    })),
+  ].sort((a, b) => {
+    if (a.actual !== b.actual) return a.actual ? -1 : 1;
+    return b.ultimaActividad.localeCompare(a.ultimaActividad);
+  });
   return {
     usuario: {
       id: usuario.id,
@@ -355,7 +390,8 @@ export const obtenerCuentaWeb = async (cookieSid: string | undefined) => {
       zonaHoraria: usuario.zonaHoraria,
       rol: usuario.rol,
     },
-    sesionesActivas: sesionesWebActivas + sesionesMovilActivas,
+    sesionesActivas: sesiones.length,
+    sesiones,
   };
 };
 
@@ -425,4 +461,29 @@ export const cerrarOtrasSesionesWeb = async (
     'cierre_otras_sesiones',
   );
   return { sesionesRevocadas };
+};
+
+export const cerrarSesionIndividualWeb = async (
+  cookieSid: string | undefined,
+  headerCsrf: string | undefined,
+  tipo: 'web' | 'movil',
+  id: string,
+): Promise<{ revocada: boolean }> => {
+  const sesion = await verificarSesionWeb(cookieSid, headerCsrf, true, false);
+  const ahora = new Date();
+  if (tipo === 'web') {
+    if (id === sesion.sesionId) {
+      throw new ErrorWebAuth('datos_invalidos');
+    }
+    const [actualizadas] = await SesionWeb.update(
+      { revocadoEn: ahora, motivoRevocacion: 'cierre_individual' },
+      { where: { id, usuarioId: sesion.usuarioId, revocadoEn: null } },
+    );
+    return { revocada: actualizadas > 0 };
+  }
+  const [actualizadas] = await Sesion.update(
+    { revocadaEn: ahora },
+    { where: { id, usuarioId: sesion.usuarioId, revocadaEn: null } },
+  );
+  return { revocada: actualizadas > 0 };
 };
