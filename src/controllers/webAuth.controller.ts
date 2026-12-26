@@ -6,6 +6,7 @@ import {
   actualizarCuentaWeb,
   cambiarContrasenaWeb,
   cerrarOtrasSesionesWeb,
+  cerrarSesionIndividualWeb,
   cerrarSesionWeb,
   crearContextoPreAuth,
   ErrorWebAuth,
@@ -212,6 +213,36 @@ export const cerrarOtrasSesionesWebControlador = async (
     const cookies = extraerCookies(req.header('cookie'));
     res.status(200).json(
       await cerrarOtrasSesionesWeb(cookies[COOKIE_SID_WEB], req.header('x-csrf-token')),
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+const sesionIndividualParamsSchema = z.object({
+  tipo: z.enum(['web', 'movil']),
+  id: z.string().uuid(),
+});
+
+export const cerrarSesionIndividualWebControlador = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const parsed = sesionIndividualParamsSchema.safeParse(req.params);
+  if (!parsed.success) {
+    next(new ErrorWebAuth('datos_invalidos'));
+    return;
+  }
+  try {
+    const cookies = extraerCookies(req.header('cookie'));
+    res.status(200).json(
+      await cerrarSesionIndividualWeb(
+        cookies[COOKIE_SID_WEB],
+        req.header('x-csrf-token'),
+        parsed.data.tipo,
+        parsed.data.id,
+      ),
     );
   } catch (error) {
     next(error);

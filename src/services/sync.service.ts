@@ -810,6 +810,14 @@ const procesarVentaAnular = async (
     }
   }
 
+  await AbonoCuota.destroy({ where: { usuarioId, ventaId: venta.id }, transaction });
+  for (const cuota of cuotas) {
+    cuota.montoPagado = 0;
+    cuota.estado = 'pendiente';
+    cuota.actualizadoEn = ahora;
+    await cuota.save({ transaction });
+  }
+
   if (cuotaIds.length > 0) {
     await obtenerBaseDatos().query(
       `UPDATE recordatorios SET estado='cancelado', actualizado_en=:ahora

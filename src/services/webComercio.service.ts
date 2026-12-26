@@ -34,7 +34,7 @@ export const obtenerResumenComercioWeb = async (usuarioId: string) => {
   const hoy = formatearYmdZona(new Date(), usuario?.zonaHoraria ?? 'America/Guayaquil');
   const inicioMes = `${hoy.slice(0, 7)}-01`;
 
-  const [ventasMes, ventasCredito, egresosMes, cuotasProximas, totalClientes] = await Promise.all([
+  const [ventasMes, ventasCredito, egresosMes, totalClientes] = await Promise.all([
     Venta.findAll({
       attributes: ['total', 'estado'],
       where: {
@@ -62,35 +62,38 @@ export const obtenerResumenComercioWeb = async (usuarioId: string) => {
       },
       raw: true,
     }),
-    Cuota.findAll({
-      attributes: ['id', 'ventaId', 'numero', 'fechaVencimiento', 'monto', 'montoPagado', 'estado'],
-      where: {
-        usuarioId,
-        estado: { [Op.in]: ['pendiente', 'parcial', 'vencida'] },
-      },
-      order: [
-        ['fechaVencimiento', 'ASC'],
-        ['numero', 'ASC'],
-      ],
-      limit: 8,
-      raw: true,
-    }),
     Cliente.count({ where: { usuarioId } }),
   ]);
 
   const idsCredito = ventasCredito.map((v) => v.id);
-  const abonosCredito =
+  const [abonosCredito, cuotasProximas] =
     idsCredito.length > 0
-      ? await Abono.findAll({
-          attributes: ['ventaId', 'monto'],
-          where: {
-            usuarioId,
-            ventaId: { [Op.in]: idsCredito },
-            estado: 'vigente',
-          },
-          raw: true,
-        })
-      : [];
+      ? await Promise.all([
+          Abono.findAll({
+            attributes: ['ventaId', 'monto'],
+            where: {
+              usuarioId,
+              ventaId: { [Op.in]: idsCredito },
+              estado: 'vigente',
+            },
+            raw: true,
+          }),
+          Cuota.findAll({
+            attributes: ['id', 'ventaId', 'numero', 'fechaVencimiento', 'monto', 'montoPagado', 'estado'],
+            where: {
+              usuarioId,
+              ventaId: { [Op.in]: idsCredito },
+              estado: { [Op.in]: ['pendiente', 'parcial', 'vencida'] },
+            },
+            order: [
+              ['fechaVencimiento', 'ASC'],
+              ['numero', 'ASC'],
+            ],
+            limit: 8,
+            raw: true,
+          }),
+        ])
+      : [[], []];
 
   const pagadoPorVenta = new Map<string, number>();
   for (const a of abonosCredito) {
@@ -400,6 +403,7 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
       tipo: a.tipo,
       estado: a.estado,
       codigoComprobante: a.codigoComprobante ?? a.codigoProvisional ?? null,
+      comprobanteImagenUrl: a.comprobanteImagenUrl ?? null,
     })),
   };
 };

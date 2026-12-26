@@ -4,6 +4,7 @@ import {
   actualizarCuentaWebControlador,
   cambiarContrasenaWebControlador,
   cerrarOtrasSesionesWebControlador,
+  cerrarSesionIndividualWebControlador,
   cerrarSesionWebControlador,
   iniciarSesionWeb,
   obtenerCsrfWeb,
@@ -23,5 +24,6 @@ export const crearWebAuthRouter = (): Router => {
   router.patch('/cuenta', actualizarCuentaWebControlador);
   router.post('/contrasena', crearLimiteLogin(), cambiarContrasenaWebControlador);
   router.post('/cerrar-otras-sesiones', cerrarOtrasSesionesWebControlador);
+  router.delete('/sesiones/:tipo/:id', cerrarSesionIndividualWebControlador);
   return router;
 };
