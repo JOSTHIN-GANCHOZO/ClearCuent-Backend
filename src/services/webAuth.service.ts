@@ -4,8 +4,19 @@ import argon2 from 'argon2';
 import { Op } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
-import { ContextoAuthWeb, IntentoAutenticacion, Sesion, SesionWeb, Usuario } from '../models/index.js';
+import {
+  ContextoAuthWeb,
+  IntentoAutenticacion,
+  Sesion,
+  SesionWeb,
+  Usuario,
+  VerificacionCorreo,
+} from '../models/index.js';
 import type { RolUsuario } from '../models/usuario.model.js';
+import type { RegistroWebEntrada } from '../schemas/registro.schema.js';
+import { bloquearCorreo, obtenerAhoraSerializado } from '../utils/transacciones.js';
+import { crearHashComprobante, crearHmacCorreo } from '../utils/verificacionCorreo.js';
+import { ErrorAuth } from './auth.service.js';
 import { verificarIdTokenGoogle } from './googleAuth.service.js';
 
 const DURACION_CONTEXTO_MS = 10 * 60 * 1000;
@@ -572,4 +583,109 @@ export const loginWebConGoogle = async (
       rol: 'MERCHANT' as const,
     },
   };
+};
+
+export const registrarWeb = async (entrada: RegistroWebEntrada) => {
+  let correoHmac: string;
+  let hashComprobante: string;
+  try {
+    correoHmac = crearHmacCorreo(entrada.correo);
+    hashComprobante = crearHashComprobante(entrada.comprobanteVerificacion);
+  } catch {
+    throw new ErrorAuth('servicio_no_disponible');
+  }
+
+  return obtenerBaseDatos().transaction(async (transaction) => {
+    await bloquearCorreo(entrada.correo, transaction);
+    const ahora = await obtenerAhoraSerializado(transaction);
+
+    const correoExistente = await Usuario.findOne({
+      where: { correo: entrada.correo },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (correoExistente) {
+      throw new ErrorAuth('correo_ya_registrado');
+    }
+
+    const verificacion = await VerificacionCorreo.findOne({
+      where: { hashComprobante },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (
+      !verificacion ||
+      verificacion.correoHmac !== correoHmac ||
+      verificacion.verificadoEn === null ||
+      verificacion.usadoEn !== null ||
+      verificacion.invalidadoEn !== null ||
+      verificacion.expiraComprobanteEn === null ||
+      verificacion.expiraComprobanteEn.getTime() <= ahora.getTime()
+    ) {
+      throw new ErrorAuth('codigo_invalido_o_vencido');
+    }
+
+    const hashContrasena = await argon2.hash(entrada.contrasena, {
+      type: argon2.argon2id,
+      memoryCost: 65536,
+      timeCost: 3,
+      parallelism: 4,
+    });
+
+    const usuarioId = randomUUID();
+    const usuario = await Usuario.create(
+      {
+        id: usuarioId,
+        nombre: entrada.nombre,
+        negocio: entrada.negocio,
+        correo: entrada.correo,
+        hashContrasena,
+        rol: 'MERCHANT',
+        zonaHoraria: entrada.zonaHoraria,
+        politicaAceptadaEn: ahora,
+        terminosAceptadosEn: ahora,
+        mayoriaEdadDeclaradaEn: ahora,
+      },
+      { transaction },
+    );
+
+    await verificacion.update(
+      { usadoEn: ahora, usuarioId },
+      { transaction },
+    );
+
+    const duracionMs = DURACION_SESION_MERCHANT_MS;
+    const expiraEn = new Date(ahora.getTime() + duracionMs);
+    const sesionId = randomUUID();
+    const sesionVerificador = generarSecreto();
+    const nuevoCsrf = generarSecreto();
+
+    await SesionWeb.create(
+      {
+        id: sesionId,
+        usuarioId: usuario.id,
+        rol: 'MERCHANT',
+        hashVerificador: hashSha256(sesionVerificador),
+        hashCsrf: hashSha256(nuevoCsrf),
+        creadoEn: ahora,
+        expiraEn,
+        revocadoEn: null,
+        motivoRevocacion: null,
+      },
+      { transaction },
+    );
+
+    return {
+      cookieValor: `${sesionId}.${sesionVerificador}`,
+      tokenCsrf: nuevoCsrf,
+      expiraEn: expiraEn.toISOString(),
+      duracionMs,
+      usuario: {
+        id: usuario.id,
+        nombre: usuario.nombre,
+        negocio: usuario.negocio,
+        rol: 'MERCHANT' as const,
+      },
+    };
+  });
 };

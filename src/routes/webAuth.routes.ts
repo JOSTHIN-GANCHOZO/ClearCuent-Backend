@@ -11,8 +11,9 @@ import {
   obtenerCsrfWeb,
   obtenerCuentaWebControlador,
   obtenerSesionWeb,
+  registrarCuentaWeb,
 } from '../controllers/webAuth.controller.js';
-import { crearLimiteAuth, crearLimiteLogin } from '../middleware/rateLimit.middleware.js';
+import { crearLimiteAuth, crearLimiteLogin, crearLimiteRegistro } from '../middleware/rateLimit.middleware.js';
 
 export const crearWebAuthRouter = (): Router => {
   const router = Router();
@@ -20,6 +21,7 @@ export const crearWebAuthRouter = (): Router => {
   router.get('/csrf', obtenerCsrfWeb);
   router.post('/login', crearLimiteLogin(), iniciarSesionWeb);
   router.post('/google', crearLimiteLogin(), iniciarSesionWebGoogle);
+  router.post('/registro', crearLimiteRegistro(), registrarCuentaWeb);
   router.get('/sesion', obtenerSesionWeb);
   router.post('/logout', cerrarSesionWebControlador);
   router.get('/cuenta', obtenerCuentaWebControlador);

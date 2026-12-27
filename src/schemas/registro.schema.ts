@@ -91,34 +91,38 @@ const esZonaHorariaValida = (valor: string): boolean => {
   }
 };
 
+const registroBaseCampos = {
+  nombre: nombreRegistroSchema,
+  negocio: negocioRegistroSchema,
+  correo: z.string().trim().toLowerCase().email().max(254),
+  // AM-48/RF-01 CA6: comprobante opaco emitido tras verificar el correo.
+  comprobanteVerificacion: z.string().trim().min(32).max(128),
+  contrasena: contrasenaSchema,
+  confirmarContrasena: z.string(),
+  aceptaPolitica: z.literal(true, {
+    error: 'Debes aceptar la política de privacidad',
+  }),
+  aceptaTerminos: z.literal(true, {
+    error: 'Debes aceptar los términos de uso',
+  }),
+  declaraMayoriaEdad: z.literal(true, {
+    error: 'Debes declarar que eres mayor de edad',
+  }),
+  zonaHoraria: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(esZonaHorariaValida, 'La zona horaria debe ser un identificador IANA válido')
+    .default('America/Guayaquil'),
+  rol: z.unknown().optional().transform(() => undefined),
+};
+
 // RF-01 CA1/RN 5.5.5: `rol` se acepta explícitamente y se descarta; nunca eleva privilegios.
 export const registroSchema = z
   .object({
-    nombre: nombreRegistroSchema,
-    negocio: negocioRegistroSchema,
-    correo: z.string().trim().toLowerCase().email().max(254),
-    // AM-48/RF-01 CA6: comprobante opaco emitido tras verificar el correo.
-    comprobanteVerificacion: z.string().trim().min(32).max(128),
-    contrasena: contrasenaSchema,
-    confirmarContrasena: z.string(),
-    aceptaPolitica: z.literal(true, {
-      error: 'Debes aceptar la política de privacidad',
-    }),
-    aceptaTerminos: z.literal(true, {
-      error: 'Debes aceptar los términos de uso',
-    }),
-    declaraMayoriaEdad: z.literal(true, {
-      error: 'Debes declarar que eres mayor de edad',
-    }),
-    zonaHoraria: z
-      .string()
-      .trim()
-      .min(1)
-      .refine(esZonaHorariaValida, 'La zona horaria debe ser un identificador IANA válido')
-      .default('America/Guayaquil'),
+    ...registroBaseCampos,
     dispositivoId: z.string().uuid(),
     tokenExpo: z.string().trim().min(1).max(512).nullable().optional(),
-    rol: z.unknown().optional().transform(() => undefined),
   })
   .strict()
   .refine((entrada) => entrada.contrasena === entrada.confirmarContrasena, {
@@ -126,4 +130,13 @@ export const registroSchema = z
     error: 'Las contraseñas no coinciden',
   });
 
+export const registroWebSchema = z
+  .object(registroBaseCampos)
+  .strict()
+  .refine((entrada) => entrada.contrasena === entrada.confirmarContrasena, {
+    path: ['confirmarContrasena'],
+    error: 'Las contraseñas no coinciden',
+  });
+
 export type RegistroEntrada = z.infer<typeof registroSchema>;
+export type RegistroWebEntrada = z.infer<typeof registroWebSchema>;
