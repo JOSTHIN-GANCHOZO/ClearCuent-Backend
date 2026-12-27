@@ -7,6 +7,7 @@ import {
   cerrarSesionIndividualWebControlador,
   cerrarSesionWebControlador,
   iniciarSesionWeb,
+  iniciarSesionWebGoogle,
   obtenerCsrfWeb,
   obtenerCuentaWebControlador,
   obtenerSesionWeb,
@@ -18,6 +19,7 @@ export const crearWebAuthRouter = (): Router => {
   router.use(crearLimiteAuth());
   router.get('/csrf', obtenerCsrfWeb);
   router.post('/login', crearLimiteLogin(), iniciarSesionWeb);
+  router.post('/google', crearLimiteLogin(), iniciarSesionWebGoogle);
   router.get('/sesion', obtenerSesionWeb);
   router.post('/logout', cerrarSesionWebControlador);
   router.get('/cuenta', obtenerCuentaWebControlador);

@@ -7,6 +7,7 @@ import {
   editarPerfil,
   eliminarCuenta,
   login,
+  loginGoogle,
   reautenticarPerfil,
   renovar,
   restablecerContrasena,
@@ -48,6 +49,7 @@ export const crearAuthRouter = (): Router => {
   // RF-01: registro público con límite específico de 5 solicitudes por hora y IP.
   router.post('/registro', crearLimiteRegistro(), registro);
   router.post('/login', crearLimiteLogin(), login);
+  router.post('/google', crearLimiteLogin(), loginGoogle);
   // RF-03 CA1-CA4/RNF-04: recuperación pública con límites opacos por correo e IP.
   router.post('/recuperacion/solicitar', crearLimiteSolicitudRecuperacion(), solicitarRecuperacion);
   router.post(

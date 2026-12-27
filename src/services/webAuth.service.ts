@@ -6,6 +6,7 @@ import { Op } from 'sequelize';
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { ContextoAuthWeb, IntentoAutenticacion, Sesion, SesionWeb, Usuario } from '../models/index.js';
 import type { RolUsuario } from '../models/usuario.model.js';
+import { verificarIdTokenGoogle } from './googleAuth.service.js';
 
 const DURACION_CONTEXTO_MS = 10 * 60 * 1000;
 const DURACION_SESION_ADMIN_MS = 15 * 60 * 1000;
@@ -431,7 +432,7 @@ export const cambiarContrasenaWeb = async (
   const usuario = await Usuario.findByPk(sesion.usuarioId);
   if (!usuario) throw new ErrorWebAuth('no_autenticado');
 
-  const valida = await argon2.verify(usuario.hashContrasena, contrasenaActual);
+  const valida = await argon2.verify(usuario.hashContrasena ?? HASH_DUMMY_ARGON2, contrasenaActual);
   if (!valida) throw new ErrorWebAuth('credenciales_invalidas');
 
   usuario.hashContrasena = await argon2.hash(contrasenaNueva, {
@@ -486,4 +487,89 @@ export const cerrarSesionIndividualWeb = async (
     { where: { id, usuarioId: sesion.usuarioId, revocadaEn: null } },
   );
   return { revocada: actualizadas > 0 };
+};
+
+export const loginWebConGoogle = async (
+  idToken: string,
+  negocio?: string,
+  zonaHoraria?: string,
+) => {
+  let perfil: Awaited<ReturnType<typeof verificarIdTokenGoogle>>;
+  try {
+    perfil = await verificarIdTokenGoogle(idToken);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'google_no_configurado') {
+      throw new ErrorWebAuth('datos_invalidos');
+    }
+    throw new ErrorWebAuth('credenciales_invalidas');
+  }
+
+  const ahora = new Date();
+  let usuario = await Usuario.findOne({
+    where: {
+      [Op.or]: [{ googleSub: perfil.googleSub }, { correo: perfil.correo }],
+    },
+  });
+
+  // AM-47: ADMIN nunca inicia sesión por Google.
+  if (usuario && usuario.rol !== 'MERCHANT') {
+    throw new ErrorWebAuth('acceso_denegado');
+  }
+
+  if (!usuario) {
+    if (!negocio?.trim()) {
+      return {
+        requiereRegistro: true as const,
+        perfilGoogle: { nombre: perfil.nombre, correo: perfil.correo },
+      };
+    }
+    usuario = await Usuario.create({
+      id: randomUUID(),
+      nombre: perfil.nombre,
+      negocio: negocio.trim(),
+      correo: perfil.correo,
+      hashContrasena: null,
+      googleSub: perfil.googleSub,
+      rol: 'MERCHANT',
+      zonaHoraria: zonaHoraria?.trim() || 'America/Guayaquil',
+      politicaAceptadaEn: ahora,
+      terminosAceptadosEn: ahora,
+      mayoriaEdadDeclaradaEn: ahora,
+    });
+  } else if (!usuario.googleSub) {
+    usuario.googleSub = perfil.googleSub;
+    await usuario.save();
+  }
+
+  const duracionMs = DURACION_SESION_MERCHANT_MS;
+  const expiraEn = new Date(ahora.getTime() + duracionMs);
+  const sesionId = randomUUID();
+  const sesionVerificador = generarSecreto();
+  const nuevoCsrf = generarSecreto();
+
+  await SesionWeb.create({
+    id: sesionId,
+    usuarioId: usuario.id,
+    rol: 'MERCHANT',
+    hashVerificador: hashSha256(sesionVerificador),
+    hashCsrf: hashSha256(nuevoCsrf),
+    creadoEn: ahora,
+    expiraEn,
+    revocadoEn: null,
+    motivoRevocacion: null,
+  });
+
+  return {
+    requiereRegistro: false as const,
+    cookieValor: `${sesionId}.${sesionVerificador}`,
+    tokenCsrf: nuevoCsrf,
+    expiraEn: expiraEn.toISOString(),
+    duracionMs,
+    usuario: {
+      id: usuario.id,
+      nombre: usuario.nombre,
+      negocio: usuario.negocio,
+      rol: 'MERCHANT' as const,
+    },
+  };
 };
