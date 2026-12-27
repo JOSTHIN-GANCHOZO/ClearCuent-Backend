@@ -18,6 +18,7 @@ import { inicializarVenta } from './venta.model.js';
 import { inicializarVentaItem } from './ventaItem.model.js';
 import { inicializarSesion } from './sesion.model.js';
 import { inicializarSesionWeb } from './sesionWeb.model.js';
+import { inicializarSolicitudMejora } from './solicitudMejora.model.js';
 import { inicializarUsuario } from './usuario.model.js';
 import { inicializarVerificacionCorreo } from './verificacionCorreo.model.js';
 
@@ -42,6 +43,7 @@ export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarProducto(sequelize);
   inicializarContextoAuthWeb(sequelize);
   inicializarSesionWeb(sequelize);
+  inicializarSolicitudMejora(sequelize);
 };
 
 export { CodigoRecuperacion } from './codigoRecuperacion.model.js';
@@ -62,5 +64,6 @@ export { Venta } from './venta.model.js';
 export { VentaItem } from './ventaItem.model.js';
 export { Sesion } from './sesion.model.js';
 export { SesionWeb } from './sesionWeb.model.js';
+export { SolicitudMejora } from './solicitudMejora.model.js';
 export { Usuario } from './usuario.model.js';
 export { VerificacionCorreo } from './verificacionCorreo.model.js';

@@ -15,6 +15,7 @@ import { crearCuotasRouter } from './routes/cuotas.routes.js';
 import { crearEgresosRouter } from './routes/egresos.routes.js';
 import { crearProductosRouter } from './routes/productos.routes.js';
 import { crearRecordatoriosRouter } from './routes/recordatorios.routes.js';
+import { crearSolicitudesMejoraRouter } from './routes/solicitudesMejora.routes.js';
 import { crearSyncRouter } from './routes/sync.routes.js';
 import { crearWebAuthRouter } from './routes/webAuth.routes.js';
 import { crearWebComercioRouter } from './routes/webComercio.routes.js';
@@ -74,6 +75,7 @@ export const crearApp = (): express.Express => {
   app.use('/api/v1/config-recordatorios', crearConfigRecordatoriosRouter());
   app.use('/api/v1/cuotas', crearCuotasRouter());
   app.use('/api/v1/recordatorios', crearRecordatoriosRouter());
+  app.use('/api/v1/solicitudes', crearSolicitudesMejoraRouter());
   app.use(manejarErrores);
   return app;
 };
