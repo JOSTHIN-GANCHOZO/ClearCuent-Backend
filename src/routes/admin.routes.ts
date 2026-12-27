@@ -5,6 +5,10 @@ import {
   obtenerEstadisticasRegistros,
   obtenerResumen,
 } from '../controllers/admin.controller.js';
+import {
+  actualizarEstadoAdmin,
+  listarAdmin,
+} from '../controllers/solicitudesMejora.controller.js';
 import { autenticarSesionWeb } from '../middleware/webAuth.middleware.js';
 
 export const crearAdminRouter = (): Router => {
@@ -15,6 +19,8 @@ export const crearAdminRouter = (): Router => {
   router.get('/resumen', obtenerResumen);
   router.get('/estadisticas/registros', obtenerEstadisticasRegistros);
   router.get('/cuentas', listarCuentas);
+  router.get('/solicitudes', listarAdmin);
+  router.patch('/solicitudes/:id', actualizarEstadoAdmin);
 
   return router;
 };

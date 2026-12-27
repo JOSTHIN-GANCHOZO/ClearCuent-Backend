@@ -6,6 +6,7 @@ import { ErrorEgreso } from '../services/egresos.service.js';
 import { ErrorR2 } from '../services/almacenamientoR2.service.js';
 import { ErrorProducto } from '../services/productos.service.js';
 import { ErrorRecordatorio } from '../services/recordatorios.service.js';
+import { ErrorSolicitudMejora } from '../services/solicitudesMejora.service.js';
 import { ErrorWebAuth } from '../services/webAuth.service.js';
 
 const respuestasAuth = {
@@ -186,6 +187,22 @@ export const manejarErrores = (
         mensaje: respuesta.mensaje,
         detalles: [],
       },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorSolicitudMejora) {
+    const mapaSolicitudes = {
+      datos_invalidos: { estado: 400, mensaje: 'Los datos de la solicitud no son válidos' },
+      limite_solicitudes_diario: {
+        estado: 429,
+        mensaje: 'Has alcanzado el límite diario de solicitudes (3 cada 24 h)',
+      },
+      solicitud_no_encontrada: { estado: 404, mensaje: 'Solicitud no encontrada' },
+    };
+    const respuesta = mapaSolicitudes[error.codigo];
+    res.status(respuesta.estado).json({
+      error: { codigo: error.codigo, mensaje: respuesta.mensaje, detalles: [] },
     });
     return;
   }
