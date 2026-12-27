@@ -5,6 +5,7 @@ import { obtenerIdentidadAcceso } from '../middleware/auth.middleware.js';
 import {
   editarPerfilSchema,
   eliminarCuentaSchema,
+  googleLoginSchema,
   loginSchema,
   reautenticacionPerfilSchema,
   renovacionBodySchema,
@@ -22,6 +23,7 @@ import {
 } from '../schemas/verificacionCorreo.schema.js';
 import {
   autenticar,
+  autenticarConGoogle,
   cerrarSesion as cerrarSesionServicio,
   editarPerfil as editarPerfilServicio,
   eliminarCuenta as eliminarCuentaServicio,
@@ -215,6 +217,27 @@ export const login = async (req: Request, res: Response, next: NextFunction): Pr
 
   try {
     const datos = await autenticar(validacion.data);
+    res.status(200).json({ datos });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const loginGoogle = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const validacion = googleLoginSchema.safeParse(req.body);
+  if (!validacion.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: 'Los datos enviados no son válidos',
+        detalles: detallesValidacion(validacion.error),
+      },
+    });
+    return;
+  }
+
+  try {
+    const datos = await autenticarConGoogle(validacion.data);
     res.status(200).json({ datos });
   } catch (error) {
     next(error);

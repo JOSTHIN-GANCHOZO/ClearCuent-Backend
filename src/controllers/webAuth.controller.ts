@@ -12,6 +12,7 @@ import {
   ErrorWebAuth,
   extraerCookies,
   loginWeb,
+  loginWebConGoogle,
   obtenerCuentaWeb,
   verificarSesionWeb,
 } from '../services/webAuth.service.js';
@@ -23,6 +24,14 @@ const loginWebSchema = z
   .object({
     correo: z.string().trim().email().max(254),
     contrasena: z.string().min(1).max(200),
+  })
+  .strict();
+
+const loginWebGoogleSchema = z
+  .object({
+    idToken: z.string().trim().min(20).max(4096),
+    negocio: z.string().trim().min(2).max(160).optional(),
+    zonaHoraria: z.string().trim().min(1).max(64).optional(),
   })
   .strict();
 
@@ -99,6 +108,43 @@ export const iniciarSesionWeb = async (
     res.cookie(COOKIE_SID_WEB, resultado.cookieValor, opcionesCookie('/api/v1', resultado.duracionMs));
     res.setHeader('X-CSRF-Token', resultado.tokenCsrf);
     res.status(200).json({
+      usuario: resultado.usuario,
+      tokenCsrf: resultado.tokenCsrf,
+      expiraEn: resultado.expiraEn,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const iniciarSesionWebGoogle = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const parsed = loginWebGoogleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    next(new ErrorWebAuth('datos_invalidos'));
+    return;
+  }
+  try {
+    const resultado = await loginWebConGoogle(
+      parsed.data.idToken,
+      parsed.data.negocio,
+      parsed.data.zonaHoraria,
+    );
+    if (resultado.requiereRegistro) {
+      res.status(200).json({
+        requiereRegistro: true,
+        perfilGoogle: resultado.perfilGoogle,
+      });
+      return;
+    }
+    res.clearCookie(COOKIE_PRE_WEB, { path: '/api/v1/web/auth' });
+    res.cookie(COOKIE_SID_WEB, resultado.cookieValor, opcionesCookie('/api/v1', resultado.duracionMs));
+    res.setHeader('X-CSRF-Token', resultado.tokenCsrf);
+    res.status(200).json({
+      requiereRegistro: false,
       usuario: resultado.usuario,
       tokenCsrf: resultado.tokenCsrf,
       expiraEn: resultado.expiraEn,

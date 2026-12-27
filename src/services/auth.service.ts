@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import argon2 from 'argon2';
-import { UniqueConstraintError, type Transaction } from 'sequelize';
+import { Op, UniqueConstraintError, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
@@ -13,7 +13,13 @@ import {
   Usuario,
   VerificacionCorreo,
 } from '../models/index.js';
-import type { EditarPerfilEntrada, LoginEntrada, ReautenticacionPerfilEntrada } from '../schemas/auth.schema.js';
+import type {
+  EditarPerfilEntrada,
+  GoogleLoginEntrada,
+  LoginEntrada,
+  ReautenticacionPerfilEntrada,
+} from '../schemas/auth.schema.js';
+import { verificarIdTokenGoogle } from './googleAuth.service.js';
 import { enviarConfirmacionEliminacionCuenta } from './correo.service.js';
 import { eliminarObjetoR2 } from './almacenamientoR2.service.js';
 import type { RegistroEntrada } from '../schemas/registro.schema.js';
@@ -133,7 +139,7 @@ const registrarFallo = async (
 };
 
 const prepararDispositivo = async (
-  entrada: LoginEntrada,
+  entrada: Pick<LoginEntrada, 'dispositivoId' | 'tokenExpo' | 'confirmar_cambio_dispositivo'>,
   usuario: Usuario,
   ahora: Date,
   transaction: Transaction,
@@ -369,7 +375,7 @@ export const reautenticarPerfil = async (
       );
     }
 
-    const contrasenaValida = await argon2.verify(usuario.hashContrasena, entrada.contrasena);
+    const contrasenaValida = await argon2.verify(usuario.hashContrasena ?? HASH_FICTICIO, entrada.contrasena);
     if (!contrasenaValida) {
       // RF-02 CA3/Enmienda A3: comparte el conteo atómico por correo del login.
       return registrarFallo(usuario.correo, intento, ahora, transaction);
@@ -708,7 +714,7 @@ export const eliminarCuenta = async (
     });
     if (usuario?.rol !== 'MERCHANT') throw new ErrorAuth('sesion_revocada');
 
-    const valida = await argon2.verify(usuario.hashContrasena, contrasena);
+    const valida = await argon2.verify(usuario.hashContrasena ?? HASH_FICTICIO, contrasena);
     if (!valida) throw new ErrorAuth('credenciales_invalidas');
 
     const productosConImagen = await Producto.findAll({
@@ -758,4 +764,147 @@ export const eliminarCuenta = async (
 
   // RF-55 CA5: envío no bloqueante si el SMTP no está configurado en entorno local.
   void enviarConfirmacionEliminacionCuenta(correo).catch(() => undefined);
+};
+
+export type GoogleLoginResultado =
+  | {
+      requiereRegistro: true;
+      perfilGoogle: { nombre: string; correo: string };
+    }
+  | ({ requiereRegistro: false } & LoginResultado);
+
+export const autenticarConGoogle = async (
+  entrada: GoogleLoginEntrada,
+): Promise<GoogleLoginResultado> => {
+  let perfil: Awaited<ReturnType<typeof verificarIdTokenGoogle>>;
+  try {
+    perfil = await verificarIdTokenGoogle(entrada.idToken);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'google_no_configurado') {
+      throw new ErrorAuth('servicio_no_disponible');
+    }
+    throw new ErrorAuth('credenciales_invalidas');
+  }
+
+  type ResultadoGoogleTx =
+    | { tipo: 'error'; codigo: CodigoErrorAuth }
+    | { tipo: 'requiere_registro'; perfilGoogle: { nombre: string; correo: string } }
+    | { tipo: 'exito'; datos: GoogleLoginResultado };
+
+  const baseDatos = obtenerBaseDatos();
+  const resultado = await baseDatos.transaction<ResultadoGoogleTx>(async (transaction) => {
+    await bloquearCorreo(perfil.correo, transaction);
+    const ahora = await obtenerAhoraSerializado(transaction);
+
+    let usuario = await Usuario.findOne({
+      where: {
+        [Op.or]: [{ googleSub: perfil.googleSub }, { correo: perfil.correo }],
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (usuario && usuario.rol !== 'MERCHANT') {
+      return { tipo: 'error', codigo: 'acceso_denegado' as CodigoErrorAuth };
+    }
+
+    if (!usuario) {
+      if (!entrada.negocio) {
+        return {
+          tipo: 'requiere_registro' as const,
+          perfilGoogle: { nombre: perfil.nombre, correo: perfil.correo },
+        };
+      }
+      usuario = await Usuario.create(
+        {
+          id: randomUUID(),
+          nombre: perfil.nombre,
+          negocio: entrada.negocio,
+          correo: perfil.correo,
+          hashContrasena: null,
+          googleSub: perfil.googleSub,
+          rol: 'MERCHANT',
+          zonaHoraria: entrada.zonaHoraria ?? 'America/Guayaquil',
+          politicaAceptadaEn: ahora,
+          terminosAceptadosEn: ahora,
+          mayoriaEdadDeclaradaEn: ahora,
+        },
+        { transaction },
+      );
+    } else if (!usuario.googleSub) {
+      usuario.googleSub = perfil.googleSub;
+      await usuario.save({ transaction });
+    }
+
+    const dispositivoPreparado = await prepararDispositivo(
+      {
+        dispositivoId: entrada.dispositivoId,
+        tokenExpo: entrada.tokenExpo ?? null,
+        confirmar_cambio_dispositivo: entrada.confirmar_cambio_dispositivo,
+      },
+      usuario,
+      ahora,
+      transaction,
+    );
+    if (dispositivoPreparado.error || !dispositivoPreparado.dispositivo) {
+      return {
+        tipo: 'error' as const,
+        codigo: dispositivoPreparado.error ?? ('datos_invalidos' as CodigoErrorAuth),
+      };
+    }
+
+    const sesionId = randomUUID();
+    const tokens = await crearTokens({
+      usuarioId: usuario.id,
+      rol: usuario.rol,
+      sesionId,
+      dispositivoId: dispositivoPreparado.dispositivo.id,
+      ahora,
+    });
+
+    await Sesion.create(
+      {
+        id: sesionId,
+        usuarioId: usuario.id,
+        dispositivoId: dispositivoPreparado.dispositivo.id,
+        hashTokenRenovacion: tokens.hashTokenRenovacion,
+        expiraEn: tokens.renovacionExpiraEn,
+        revocadaEn: null,
+      },
+      { transaction },
+    );
+
+    return {
+      tipo: 'exito' as const,
+      datos: {
+        requiereRegistro: false as const,
+        usuario: {
+          id: usuario.id,
+          nombre: usuario.nombre,
+          negocio: usuario.negocio,
+          correo: usuario.correo,
+          rol: 'MERCHANT' as const,
+          zonaHoraria: usuario.zonaHoraria,
+        },
+        sesion: {
+          tokenAcceso: tokens.tokenAcceso,
+          tokenRenovacion: tokens.tokenRenovacion,
+          accesoExpiraEn: tokens.accesoExpiraEn.toISOString(),
+          renovacionExpiraEn: tokens.renovacionExpiraEn.toISOString(),
+          dispositivoId: dispositivoPreparado.dispositivo.id,
+        },
+      },
+    };
+  });
+
+  if (resultado.tipo === 'error') {
+    throw new ErrorAuth(resultado.codigo);
+  }
+  if (resultado.tipo === 'requiere_registro') {
+    return {
+      requiereRegistro: true,
+      perfilGoogle: resultado.perfilGoogle,
+    };
+  }
+  return resultado.datos;
 };

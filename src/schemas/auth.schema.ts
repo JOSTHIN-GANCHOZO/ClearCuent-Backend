@@ -57,3 +57,16 @@ export const eliminarCuentaSchema = z
     contrasena: z.string().min(10).max(128),
   })
   .strict();
+
+export const googleLoginSchema = z
+  .object({
+    idToken: z.string().trim().min(20).max(4096),
+    dispositivoId: z.string().uuid(),
+    tokenExpo: z.string().trim().min(1).max(512).nullable().optional(),
+    confirmar_cambio_dispositivo: z.boolean().optional().default(false),
+    negocio: z.string().trim().min(2).max(160).optional(),
+    zonaHoraria: z.string().trim().min(1).max(64).refine(esZonaHorariaValida).optional(),
+  })
+  .strict();
+
+export type GoogleLoginEntrada = z.infer<typeof googleLoginSchema>;
