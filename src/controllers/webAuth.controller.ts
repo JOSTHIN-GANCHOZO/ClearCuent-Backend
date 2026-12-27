@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 
 import { esProduccion } from '../config/entorno.js';
+import { registroWebSchema } from '../schemas/registro.schema.js';
 import {
   actualizarCuentaWeb,
   cambiarContrasenaWeb,
@@ -14,6 +15,7 @@ import {
   loginWeb,
   loginWebConGoogle,
   obtenerCuentaWeb,
+  registrarWeb,
   verificarSesionWeb,
 } from '../services/webAuth.service.js';
 
@@ -145,6 +147,37 @@ export const iniciarSesionWebGoogle = async (
     res.setHeader('X-CSRF-Token', resultado.tokenCsrf);
     res.status(200).json({
       requiereRegistro: false,
+      usuario: resultado.usuario,
+      tokenCsrf: resultado.tokenCsrf,
+      expiraEn: resultado.expiraEn,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const registrarCuentaWeb = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const parsed = registroWebSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: {
+        codigo: 'datos_invalidos',
+        mensaje: parsed.error.issues[0]?.message ?? 'Los datos enviados no son válidos',
+        detalles: parsed.error.issues,
+      },
+    });
+    return;
+  }
+  try {
+    const resultado = await registrarWeb(parsed.data);
+    res.clearCookie(COOKIE_PRE_WEB, { path: '/api/v1/web/auth' });
+    res.cookie(COOKIE_SID_WEB, resultado.cookieValor, opcionesCookie('/api/v1', resultado.duracionMs));
+    res.setHeader('X-CSRF-Token', resultado.tokenCsrf);
+    res.status(201).json({
       usuario: resultado.usuario,
       tokenCsrf: resultado.tokenCsrf,
       expiraEn: resultado.expiraEn,
