@@ -15,6 +15,10 @@ export const serializarCliente = (cliente: Cliente) => ({
   direccion: cliente.direccion,
   notas: cliente.notas,
   recordatorios_activos: cliente.recordatoriosActivos,
+  limite_credito:
+    cliente.limiteCredito === null || cliente.limiteCredito === undefined
+      ? null
+      : Number(cliente.limiteCredito),
   creado_en: cliente.creadoEn.toISOString(),
   actualizado_en: cliente.actualizadoEn.toISOString(),
 });
@@ -31,7 +35,11 @@ export const editarCliente = async (
     Object.entries(cambios)
       .filter(([, valor]) => valor !== undefined)
       .map(([campo, valor]) => [
-        campo === 'recordatorios_activos' ? 'recordatoriosActivos' : campo,
+        campo === 'recordatorios_activos'
+          ? 'recordatoriosActivos'
+          : campo === 'limite_credito'
+            ? 'limiteCredito'
+            : campo,
         valor,
       ]),
   );

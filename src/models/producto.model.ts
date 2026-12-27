@@ -3,8 +3,10 @@ import { DataTypes, Model, type Sequelize } from 'sequelize';
 export class Producto extends Model {
   declare id: string;
   declare usuarioId: string;
+  declare codigo: string | null;
   declare nombre: string;
   declare precio: number;
+  declare precioCosto: number | null;
   declare categoria: string | null;
   declare activo: boolean;
   declare stock: number | null;
@@ -21,8 +23,10 @@ export const inicializarProducto = (sequelize: Sequelize): typeof Producto => {
     {
       id: { type: DataTypes.UUID, primaryKey: true },
       usuarioId: { type: DataTypes.UUID, allowNull: false, field: 'usuario_id' },
+      codigo: { type: DataTypes.STRING(60), allowNull: true },
       nombre: { type: DataTypes.STRING(120), allowNull: false },
       precio: { type: DataTypes.BIGINT, allowNull: false },
+      precioCosto: { type: DataTypes.BIGINT, allowNull: true, field: 'precio_costo' },
       categoria: { type: DataTypes.STRING(80), allowNull: true },
       activo: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
       stock: { type: DataTypes.INTEGER, allowNull: true },
