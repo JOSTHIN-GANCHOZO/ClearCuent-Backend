@@ -322,6 +322,362 @@ export const crearClienteComercioWeb = async (
   };
 };
 
+export interface EntradaVentaClienteDetalle {
+  id: string;
+  modalidad: 'contado' | 'credito';
+  total: number;
+  fecha: string;
+  estado: 'pagada' | 'abonada' | 'pendiente' | 'vencida' | 'anulada';
+  numeroCuotas: number | null;
+  frecuencia: 'semanal' | 'quincenal' | 'mensual' | null;
+  motivoAnulacion: string | null;
+  revisar: boolean;
+  codigoComprobante: string | null;
+  creadoEn: Date;
+}
+
+export interface EntradaCuotaClienteDetalle {
+  id: string;
+  ventaId: string;
+  numero: number;
+  fechaVencimiento: string;
+  monto: number;
+  montoPagado: number;
+  estado: 'pendiente' | 'parcial' | 'pagada' | 'vencida';
+  actualizadoEn: Date;
+}
+
+export interface EntradaAbonoClienteDetalle {
+  id: string;
+  ventaId: string;
+  monto: number;
+  fecha: string;
+  metodoPago: 'efectivo' | 'transferencia';
+  referencia: string | null;
+  tipo: 'contado' | 'pago_inicial' | 'abono';
+  estado: 'vigente' | 'anulado';
+  motivoAnulacion: string | null;
+  revisar: boolean;
+  codigoComprobante: string | null;
+  creadoEn: Date;
+}
+
+// B.2 (T-05): cálculo puro de ficha de cliente en modo consulta web.
+export const construirDetalleClienteWeb = (
+  cliente: {
+    id: string;
+    nombre: string;
+    telefono: string;
+    direccion: string | null;
+    notas: string | null;
+    recordatoriosActivos: boolean;
+    limiteCredito: number | null;
+    actualizadoEn: Date;
+  },
+  ventas: EntradaVentaClienteDetalle[],
+  cuotas: EntradaCuotaClienteDetalle[],
+  abonos: EntradaAbonoClienteDetalle[],
+  zonaHoraria: string,
+  ahora = new Date(),
+) => {
+  const hoy = formatearYmdZona(ahora, zonaHoraria);
+  const abonosPorVenta = new Map<string, EntradaAbonoClienteDetalle[]>();
+  for (const a of abonos) {
+    const lista = abonosPorVenta.get(a.ventaId) ?? [];
+    lista.push(a);
+    abonosPorVenta.set(a.ventaId, lista);
+  }
+
+  const cuotasPorVenta = new Map<string, EntradaCuotaClienteDetalle[]>();
+  for (const q of cuotas) {
+    const lista = cuotasPorVenta.get(q.ventaId) ?? [];
+    lista.push(q);
+    cuotasPorVenta.set(q.ventaId, lista);
+  }
+
+  let saldoPendiente = 0;
+  let montoVencido = 0;
+  let creditosActivos = 0;
+  let tieneCredito = false;
+  let tieneVencida = false;
+  let tuvoAtraso = false;
+  let proximaCuota: {
+    ventaId: string;
+    numero: number;
+    fechaVencimiento: string;
+    saldo: number;
+    estado: 'pendiente' | 'parcial' | 'vencida';
+  } | null = null;
+
+  const creditos = ventas
+    .filter((v) => v.modalidad === 'credito')
+    .map((v) => {
+      const anulada = v.estado === 'anulada';
+      if (!anulada) tieneCredito = true;
+      const abonosVenta = abonosPorVenta.get(v.id) ?? [];
+      const pagado = anulada
+        ? 0
+        : abonosVenta
+            .filter((a) => a.estado === 'vigente')
+            .reduce((acc, a) => acc + Number(a.monto), 0);
+      const pagoInicial = anulada
+        ? 0
+        : abonosVenta
+            .filter((a) => a.estado === 'vigente' && a.tipo === 'pago_inicial')
+            .reduce((acc, a) => acc + Number(a.monto), 0);
+      const saldo = anulada ? 0 : Math.max(0, Number(v.total) - pagado);
+
+      const cuotasVenta = (cuotasPorVenta.get(v.id) ?? [])
+        .slice()
+        .sort((a, b) => a.numero - b.numero)
+        .map((c) => {
+          const saldoCuota = anulada ? 0 : Math.max(0, Number(c.monto) - Number(c.montoPagado));
+          const estadoReal =
+            !anulada && c.estado !== 'pagada' && c.fechaVencimiento < hoy
+              ? ('vencida' as const)
+              : c.estado;
+          if (!anulada && estadoReal === 'vencida' && saldoCuota > 0) {
+            tieneVencida = true;
+            montoVencido += saldoCuota;
+          } else if (!anulada && c.estado === 'pagada' && c.actualizadoEn) {
+            const fechaPago = formatearYmdZona(new Date(c.actualizadoEn), zonaHoraria);
+            if (fechaPago > c.fechaVencimiento) tuvoAtraso = true;
+          }
+          if (!anulada && estadoReal !== 'pagada' && saldoCuota > 0) {
+            if (
+              !proximaCuota ||
+              c.fechaVencimiento < proximaCuota.fechaVencimiento ||
+              (c.fechaVencimiento === proximaCuota.fechaVencimiento && c.numero < proximaCuota.numero)
+            ) {
+              proximaCuota = {
+                ventaId: v.id,
+                numero: c.numero,
+                fechaVencimiento: c.fechaVencimiento,
+                saldo: saldoCuota,
+                estado: estadoReal,
+              };
+            }
+          }
+          return {
+            id: c.id,
+            numero: c.numero,
+            fechaVencimiento: c.fechaVencimiento,
+            monto: Number(c.monto),
+            montoPagado: Number(c.montoPagado),
+            saldo: saldoCuota,
+            estado: estadoReal,
+          };
+        });
+
+      const tieneCuotaVencidaVenta = cuotasVenta.some((c) => c.estado === 'vencida' && c.saldo > 0);
+      const estadoVenta = anulada
+        ? ('anulada' as const)
+        : saldo === 0
+          ? ('pagada' as const)
+          : tieneCuotaVencidaVenta
+            ? ('vencida' as const)
+            : pagado > 0
+              ? ('abonada' as const)
+              : ('pendiente' as const);
+
+      if (!anulada && saldo > 0) {
+        creditosActivos += 1;
+        saldoPendiente += saldo;
+      }
+
+      return {
+        ventaId: v.id,
+        fecha: v.fecha,
+        total: Number(v.total),
+        pagoInicial,
+        pagado,
+        saldo,
+        estado: estadoVenta,
+        numeroCuotas: v.numeroCuotas,
+        frecuencia: v.frecuencia,
+        revisar: v.revisar,
+        codigoComprobante: v.codigoComprobante,
+        cuotas: cuotasVenta,
+      };
+    });
+
+  const comportamientoPago: 'puntual' | 'con_atrasos' | 'moroso' | 'sin_creditos' = !tieneCredito
+    ? 'sin_creditos'
+    : tieneVencida
+      ? 'moroso'
+      : tuvoAtraso
+        ? 'con_atrasos'
+        : 'puntual';
+
+  const creditoDisponible =
+    cliente.limiteCredito !== null && cliente.limiteCredito !== undefined
+      ? Math.max(0, Number(cliente.limiteCredito) - saldoPendiente)
+      : null;
+
+  const historial = [
+    ...ventas.map((v) => ({
+      id: v.id,
+      tipoMovimiento: 'venta' as const,
+      ventaId: v.id,
+      fecha: v.fecha,
+      titulo: v.modalidad === 'credito' ? 'Venta a crédito' : 'Venta al contado',
+      estado: v.estado,
+      importe: Number(v.total),
+      esAnulado: v.estado === 'anulada',
+      motivoAnulacion: v.motivoAnulacion,
+      revisar: v.revisar,
+      codigoComprobante: v.codigoComprobante,
+      ordenFecha: new Date(v.creadoEn).getTime(),
+    })),
+    ...abonos.map((a) => ({
+      id: a.id,
+      tipoMovimiento: 'pago' as const,
+      ventaId: a.ventaId,
+      fecha: a.fecha,
+      titulo:
+        a.tipo === 'contado'
+          ? 'Pago de contado'
+          : a.tipo === 'pago_inicial'
+            ? 'Pago inicial'
+            : 'Abono',
+      estado: a.estado,
+      importe: Number(a.monto),
+      esAnulado: a.estado === 'anulado',
+      motivoAnulacion: a.motivoAnulacion,
+      revisar: a.revisar,
+      codigoComprobante: a.codigoComprobante,
+      metodoPago: a.metodoPago,
+      referencia: a.referencia,
+      ordenFecha: new Date(a.creadoEn).getTime(),
+    })),
+  ].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.ordenFecha - a.ordenFecha);
+
+  const ultimaActividad = historial[0]?.fecha ?? null;
+
+  return {
+    cliente: {
+      id: cliente.id,
+      nombre: cliente.nombre,
+      telefono: cliente.telefono,
+      direccion: cliente.direccion,
+      notas: cliente.notas,
+      recordatoriosActivos: Boolean(cliente.recordatoriosActivos),
+      limiteCredito:
+        cliente.limiteCredito === null || cliente.limiteCredito === undefined
+          ? null
+          : Number(cliente.limiteCredito),
+      comportamientoPago,
+      actualizadoEn: cliente.actualizadoEn.toISOString(),
+    },
+    resumen: {
+      saldoPendiente,
+      montoVencido,
+      creditosActivos,
+      limiteCredito:
+        cliente.limiteCredito === null || cliente.limiteCredito === undefined
+          ? null
+          : Number(cliente.limiteCredito),
+      creditoDisponible,
+      proximaCuota,
+      ultimaActividad,
+    },
+    creditos,
+    historial,
+    consultadoEn: ahora.toISOString(),
+  };
+};
+
+export const obtenerDetalleClienteComercioWeb = async (usuarioId: string, clienteId: string) => {
+  const [usuario, cliente] = await Promise.all([
+    Usuario.findByPk(usuarioId, { attributes: ['zonaHoraria'] }),
+    Cliente.findOne({ where: { id: clienteId, usuarioId } }),
+  ]);
+  if (!cliente) return null;
+
+  const ventas = await Venta.findAll({
+    where: { usuarioId, clienteId: cliente.id },
+    order: [
+      ['fecha', 'DESC'],
+      ['creadoEn', 'DESC'],
+    ],
+    raw: true,
+  });
+
+  const idsVentas = ventas.map((v) => v.id);
+  const [cuotas, abonos] =
+    idsVentas.length > 0
+      ? await Promise.all([
+          Cuota.findAll({
+            where: { usuarioId, ventaId: { [Op.in]: idsVentas } },
+            order: [['numero', 'ASC']],
+            raw: true,
+          }),
+          Abono.findAll({
+            where: { usuarioId, ventaId: { [Op.in]: idsVentas } },
+            order: [
+              ['fecha', 'DESC'],
+              ['creadoEn', 'DESC'],
+            ],
+            raw: true,
+          }),
+        ])
+      : [[], []];
+
+  return construirDetalleClienteWeb(
+    {
+      id: cliente.id,
+      nombre: cliente.nombre,
+      telefono: cliente.telefono,
+      direccion: cliente.direccion,
+      notas: cliente.notas,
+      recordatoriosActivos: Boolean(cliente.recordatoriosActivos),
+      limiteCredito:
+        cliente.limiteCredito === null || cliente.limiteCredito === undefined
+          ? null
+          : Number(cliente.limiteCredito),
+      actualizadoEn: new Date(cliente.actualizadoEn),
+    },
+    ventas.map((v) => ({
+      id: v.id,
+      modalidad: v.modalidad,
+      total: Number(v.total),
+      fecha: v.fecha,
+      estado: v.estado,
+      numeroCuotas: v.numeroCuotas,
+      frecuencia: v.frecuencia,
+      motivoAnulacion: v.motivoAnulacion,
+      revisar: Boolean(v.revisar),
+      codigoComprobante: v.codigoComprobante ?? v.codigoProvisional ?? null,
+      creadoEn: new Date(v.creadoEn),
+    })),
+    cuotas.map((c) => ({
+      id: c.id,
+      ventaId: c.ventaId,
+      numero: c.numero,
+      fechaVencimiento: c.fechaVencimiento,
+      monto: Number(c.monto),
+      montoPagado: Number(c.montoPagado),
+      estado: c.estado,
+      actualizadoEn: new Date(c.actualizadoEn),
+    })),
+    abonos.map((a) => ({
+      id: a.id,
+      ventaId: a.ventaId,
+      monto: Number(a.monto),
+      fecha: a.fecha,
+      metodoPago: a.metodoPago,
+      referencia: a.referencia,
+      tipo: a.tipo,
+      estado: a.estado,
+      motivoAnulacion: a.motivoAnulacion,
+      revisar: Boolean(a.revisar),
+      codigoComprobante: a.codigoComprobante ?? a.codigoProvisional ?? null,
+      creadoEn: new Date(a.creadoEn),
+    })),
+    usuario?.zonaHoraria ?? 'America/Guayaquil',
+  );
+};
+
 export const listarVentasComercioWeb = async (
   usuarioId: string,
   filtros: {

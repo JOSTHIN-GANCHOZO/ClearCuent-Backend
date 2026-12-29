@@ -10,6 +10,7 @@ export interface UsuarioAtributos {
   hashContrasena: string | null;
   googleSub: string | null;
   rol: RolUsuario;
+  esCuentaPrueba: boolean;
   accesoAdminRevocadoEn: Date | null;
   zonaHoraria: string;
   politicaAceptadaEn: Date;
@@ -21,7 +22,7 @@ export interface UsuarioAtributos {
 
 export type UsuarioCreacion = Optional<
   UsuarioAtributos,
-  'hashContrasena' | 'googleSub' | 'rol' | 'accesoAdminRevocadoEn' | 'zonaHoraria' | 'creadoEn' | 'actualizadoEn'
+  'hashContrasena' | 'googleSub' | 'rol' | 'esCuentaPrueba' | 'accesoAdminRevocadoEn' | 'zonaHoraria' | 'creadoEn' | 'actualizadoEn'
 >;
 
 export class Usuario extends Model<UsuarioAtributos, UsuarioCreacion> {
@@ -32,6 +33,7 @@ export class Usuario extends Model<UsuarioAtributos, UsuarioCreacion> {
   declare hashContrasena: string | null;
   declare googleSub: string | null;
   declare rol: RolUsuario;
+  declare esCuentaPrueba: boolean;
   declare accesoAdminRevocadoEn: Date | null;
   declare zonaHoraria: string;
   declare politicaAceptadaEn: Date;
@@ -59,6 +61,12 @@ export const inicializarUsuario = (sequelize: Sequelize): typeof Usuario => {
         field: 'google_sub',
       },
       rol: { type: DataTypes.STRING(8), allowNull: false, defaultValue: 'MERCHANT' },
+      esCuentaPrueba: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+        field: 'es_cuenta_prueba',
+      },
       accesoAdminRevocadoEn: {
         type: DataTypes.DATE,
         allowNull: true,

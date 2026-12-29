@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   listarCuentasAdmin,
   obtenerEstadisticasRegistrosAdmin,
+  obtenerMetricasPilotoAdmin,
   obtenerResumenAdmin,
 } from '../services/admin.service.js';
 import { ErrorWebAuth } from '../services/webAuth.service.js';
@@ -24,6 +25,19 @@ export const obtenerResumen = async (
 ): Promise<void> => {
   try {
     const resultado = await obtenerResumenAdmin();
+    res.status(200).json(resultado);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const obtenerMetricasPiloto = async (
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const resultado = await obtenerMetricasPilotoAdmin();
     res.status(200).json(resultado);
   } catch (error) {
     next(error);
