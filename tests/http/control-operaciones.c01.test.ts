@@ -370,4 +370,141 @@ describe('C-01 — Control exclusivo de operaciones financieras móvil ↔ web',
       revisar: true,
     });
   });
+
+  test('P09: rechazo del móvil y cancelación web conservan movil_activo e impiden escrituras web', async () => {
+    const { app, usuario, tokenMovil } = await crearCuentaConMovil();
+    const { agent: web, csrf } = await loginWebAgent(app, usuario.correo);
+
+    const solRechazo = randomUUID();
+    const req1 = await web
+      .post('/api/v1/control/solicitar-web')
+      .set('x-csrf-token', csrf)
+      .send({ solicitud_id: solRechazo });
+    expect(req1.status).toBe(200);
+
+    const rechaza = await request(app)
+      .post('/api/v1/control/responder-movil')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({ solicitud_id: solRechazo, accion: 'rechazar' });
+    expect(rechaza.status).toBe(200);
+    expect(rechaza.body).toMatchObject({ estado: 'movil_activo', titular: 'movil' });
+
+    const solCancelar = randomUUID();
+    const req2 = await web
+      .post('/api/v1/control/solicitar-web')
+      .set('x-csrf-token', csrf)
+      .send({ solicitud_id: solCancelar });
+    expect(req2.status).toBe(200);
+
+    const cancela = await web
+      .post('/api/v1/control/cancelar')
+      .set('x-csrf-token', csrf)
+      .send({ solicitud_id: solCancelar });
+    expect(cancela.status).toBe(200);
+    expect(cancela.body).toMatchObject({ estado: 'movil_activo', titular: 'movil' });
+
+    const egresoBloqueado = await web
+      .post('/api/v1/web/comercio/egresos')
+      .set('x-csrf-token', csrf)
+      .send({ tipo: 'gasto', concepto: 'No permitido', monto: 500, fecha: '2026-12-28' });
+    expect(egresoBloqueado.status).toBe(409);
+  });
+
+  test('P10: respuesta perdida tras confirmar en servidor e idempotencia estricta de solicitud_id', async () => {
+    const { app, usuario, tokenMovil } = await crearCuentaConMovil();
+    const { agent: web1, csrf: csrf1 } = await loginWebAgent(app, usuario.correo);
+    const { agent: web2, csrf: csrf2 } = await loginWebAgent(app, usuario.correo);
+
+    const solId = randomUUID();
+    const s1 = await web1
+      .post('/api/v1/control/solicitar-web')
+      .set('x-csrf-token', csrf1)
+      .send({ solicitud_id: solId });
+    expect(s1.status).toBe(200);
+
+    // Otra sesión reutilizando el mismo solicitud_id recibe 409 conflicto_idempotencia.
+    const sConflicto = await web2
+      .post('/api/v1/control/solicitar-web')
+      .set('x-csrf-token', csrf2)
+      .send({ solicitud_id: solId });
+    expect(sConflicto.status).toBe(409);
+    expect((sConflicto.body as { error: { codigo: string } }).error.codigo).toBe('conflicto_idempotencia');
+
+    const acepta = await request(app)
+      .post('/api/v1/control/responder-movil')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({ solicitud_id: solId, accion: 'aceptar' });
+    expect(acepta.status).toBe(200);
+
+    const conf1 = await request(app)
+      .post('/api/v1/control/confirmar-web')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({ solicitud_id: solId });
+    expect(conf1.status).toBe(200);
+
+    // Reintento tras perder la respuesta HTTP devuelve el mismo estado confirmado sin incrementar versión.
+    const confReintento = await request(app)
+      .post('/api/v1/control/confirmar-web')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({ solicitud_id: solId });
+    expect(confReintento.status).toBe(200);
+    expect(confReintento.body).toMatchObject({
+      estado: 'web_activo',
+      titular: 'web',
+      version: (conf1.body as { version: number }).version,
+    });
+  });
+
+  test('P13: pre_corte_cesion se rechaza fuera de cesion_en_curso e importación con stock exige control', async () => {
+    const { app, usuario, dispositivoId, tokenMovil } = await crearCuentaConMovil();
+    const { agent: web, csrf } = await loginWebAgent(app, usuario.correo);
+
+    // Importación sin stock permitida cuando móvil tiene control; con stock rechazada (409).
+    const impSinStock = await web
+      .post('/api/v1/productos/importar')
+      .set('x-csrf-token', csrf)
+      .send({ productos: [{ nombre: 'Pan', precio: 100 }] });
+    expect(impSinStock.status).toBe(201);
+
+    const impConStock = await web
+      .post('/api/v1/productos/importar')
+      .set('x-csrf-token', csrf)
+      .send({ productos: [{ nombre: 'Leche', precio: 150, stock: 20 }] });
+    expect(impConStock.status).toBe(409);
+
+    // Pasar control a web y verificar que pre_corte_cesion: true ya NO permite escribir desde móvil.
+    const solId = randomUUID();
+    await web.post('/api/v1/control/solicitar-web').set('x-csrf-token', csrf).send({ solicitud_id: solId });
+    await request(app)
+      .post('/api/v1/control/responder-movil')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({ solicitud_id: solId, accion: 'aceptar' });
+    await request(app)
+      .post('/api/v1/control/confirmar-web')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({ solicitud_id: solId });
+
+    const pushAbuso = await request(app)
+      .post('/api/v1/sync/push')
+      .set('Authorization', `Bearer ${tokenMovil}`)
+      .send({
+        version_contrato: 1,
+        dispositivo_id: dispositivoId,
+        pre_corte_cesion: true,
+        operaciones: [
+          {
+            id_operacion: randomUUID(),
+            tipo: 'egreso.crear',
+            entidad_id: randomUUID(),
+            creado_en: '2026-12-28T11:00:00Z',
+            datos: { tipo: 'gasto', concepto: 'Fuera de cesión', monto: 400, fecha: '2026-12-28' },
+          },
+        ],
+      });
+    expect(pushAbuso.status).toBe(200);
+    expect((pushAbuso.body as { resultados: Array<{ resultado: string; codigo: string }> }).resultados[0]).toMatchObject({
+      resultado: 'rechazada',
+      codigo: 'control_en_web',
+    });
+  });
 });
