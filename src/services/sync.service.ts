@@ -447,16 +447,13 @@ const procesarVentaContado = async (
   transaction: Transaction,
 ): Promise<ResultadoOperacion> => {
   const datos = operacion.datos;
-  // RF-16 CA2: el cliente es opcional; un UUID debe existir y ser del usuario (RF-05).
-  // A6 B-2: null explícito también significa "sin cliente".
-  if (datos.cliente_id !== undefined && datos.cliente_id !== null) {
-    const cliente = await Cliente.findOne({
-      where: { id: datos.cliente_id, usuarioId },
-      transaction,
-    });
-    if (!cliente)
-      return dependenciaPendiente(operacion.id_operacion);
-  }
+  // Toda venta nueva al contado exige un cliente existente del usuario (RF-05).
+  const cliente = await Cliente.findOne({
+    where: { id: datos.cliente_id, usuarioId },
+    transaction,
+  });
+  if (!cliente)
+    return dependenciaPendiente(operacion.id_operacion);
   const rechazoProducto = await validarProductosDeItems(
     usuarioId,
     datos.items,
@@ -508,7 +505,7 @@ const procesarVentaContado = async (
   }
 
   const ahora = new Date();
-  const clienteId = datos.cliente_id ?? null;
+  const clienteId = datos.cliente_id;
   const codigoComprobante = await generarCodigoComprobanteDefinitivo(usuarioId, transaction);
   await Venta.create(
     {
