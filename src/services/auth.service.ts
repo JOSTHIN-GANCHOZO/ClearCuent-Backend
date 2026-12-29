@@ -849,7 +849,7 @@ export const autenticarConGoogle = async (
     if (dispositivoPreparado.error || !dispositivoPreparado.dispositivo) {
       return {
         tipo: 'error' as const,
-        codigo: dispositivoPreparado.error ?? ('datos_invalidos' as CodigoErrorAuth),
+        codigo: dispositivoPreparado.error ?? 'datos_invalidos',
       };
     }
 
