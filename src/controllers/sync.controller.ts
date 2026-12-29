@@ -13,6 +13,10 @@ const versionEnviada = (valor: unknown): boolean => valor !== undefined && valor
 export const push = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   const validacion = pushSyncSchema.safeParse(req.body);
   if (!validacion.success) {
+    console.warn(
+      '[sync/push] lote_invalido:',
+      validacion.error.issues.map((i) => i.path.join('.') || i.code).join(', '),
+    );
     if (versionEnviada((req.body as { version_contrato?: unknown } | undefined)?.version_contrato)) {
       return responderError(res, 'version_no_soportada', 'La versión del contrato no está soportada');
     }
@@ -20,7 +24,13 @@ export const push = async (req: Request, res: Response, next: NextFunction): Pro
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    res.status(200).json(await pushClientes(identidad.usuarioId, identidad.dispositivoId, validacion.data));
+    const respuesta = await pushClientes(identidad.usuarioId, identidad.dispositivoId, validacion.data);
+    for (const item of respuesta.resultados) {
+      if (item.resultado === 'rechazada' || item.resultado === 'reintentar') {
+        console.warn('[sync/push]', item.resultado, item.codigo, item.motivo);
+      }
+    }
+    res.status(200).json(respuesta);
   } catch (error) { next(error); }
 };
 
