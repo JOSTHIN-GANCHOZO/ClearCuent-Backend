@@ -11,7 +11,7 @@ import {
   VentaItem,
 } from '../models/index.js';
 
-const formatearYmdZona = (fecha: Date, zona: string): string => {
+export const formatearYmdZona = (fecha: Date, zona: string): string => {
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: zona,
@@ -166,16 +166,16 @@ export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: st
     ];
   }
 
-  const clientes = await Cliente.findAll({
-    where,
-    order: [
-      ['nombre', 'ASC'],
-      ['id', 'ASC'],
-    ],
-    raw: true,
-  });
-
-  const [ventasActivas, ventasCreditoTodas] = await Promise.all([
+  const [usuario, clientes, ventasActivas, ventasCreditoTodas] = await Promise.all([
+    Usuario.findByPk(usuarioId, { attributes: ['zonaHoraria'] }),
+    Cliente.findAll({
+      where,
+      order: [
+        ['nombre', 'ASC'],
+        ['id', 'ASC'],
+      ],
+      raw: true,
+    }),
     Venta.findAll({
       attributes: ['id', 'clienteId', 'total'],
       where: {
@@ -237,7 +237,8 @@ export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: st
     tieneCreditoPorCliente.add(v.clienteId);
   }
 
-  const hoy = new Date().toISOString().slice(0, 10);
+  const zona = usuario?.zonaHoraria ?? 'America/Guayaquil';
+  const hoy = formatearYmdZona(new Date(), zona);
   const tieneVencidaPorCliente = new Set<string>();
   const tuvoAtrasoPorCliente = new Set<string>();
   for (const q of cuotasCredito) {
@@ -246,7 +247,7 @@ export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: st
     if (q.estado === 'vencida' || (q.estado !== 'pagada' && q.fechaVencimiento < hoy)) {
       tieneVencidaPorCliente.add(cId);
     } else if (q.estado === 'pagada' && q.actualizadoEn) {
-      const fechaPago = new Date(q.actualizadoEn).toISOString().slice(0, 10);
+      const fechaPago = formatearYmdZona(new Date(q.actualizadoEn), zona);
       if (fechaPago > q.fechaVencimiento) {
         tuvoAtrasoPorCliente.add(cId);
       }

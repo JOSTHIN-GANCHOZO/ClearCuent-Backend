@@ -472,6 +472,10 @@ describe('POST /api/v1/auth/recuperacion — RF-03 CA1-CA4', () => {
     expect(respuesta.status).toBe(204);
     expect(respuesta.text).toBe('');
     await usuario.reload();
+    expect(usuario.hashContrasena).not.toBeNull();
+    if (!usuario.hashContrasena) {
+      throw new Error('hashContrasena no generado');
+    }
     expect(await argon2.verify(usuario.hashContrasena, CONTRASENA_NUEVA)).toBe(true);
     expect(await IntentoAutenticacion.count({ where: { correo } })).toBe(0);
     const sesion = await Sesion.findOne({ where: { usuarioId: usuario.id } });
