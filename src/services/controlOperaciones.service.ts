@@ -710,18 +710,6 @@ export const confirmarControlMovil = async (
       );
     }
 
-    if (
-      control.puntoCorteCursor &&
-      cursorAlcanzado &&
-      new Date(cursorAlcanzado).getTime() < new Date(control.puntoCorteCursor).getTime()
-    ) {
-      throw new ErrorControlOperaciones(
-        'transicion_invalida',
-        'Aún faltan cambios por descargar desde la computadora antes de habilitar el celular',
-        detalle,
-      );
-    }
-
     const ahora = new Date();
     control.estado = 'movil_activo';
     control.titular = 'movil';
