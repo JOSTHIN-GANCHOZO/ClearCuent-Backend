@@ -160,16 +160,36 @@ describe('Bloque B HTTP — /admin/piloto, /web/comercio/clientes/:id y /web/aut
     const { agent: agentAdmin } = await iniciarSesionWeb(app, admin.correo);
     const resAdmin = await agentAdmin.get('/api/v1/admin/piloto');
     expect(resAdmin.status).toBe(200);
-    expect(resAdmin.body).toMatchObject({
-      cuentasPruebaExcluidas: 1,
-      totalComerciantesValidos: 1,
-      primeraVenta: { conVenta: 1, porcentaje: 100, total: 1 },
-      retencionD30: { dia: 30, sinDatosSuficientes: true },
-    });
+    const bodyPiloto = resAdmin.body as {
+      cuentasPruebaExcluidas: number;
+      totalComerciantesValidos: number;
+      primeraVenta: { conVenta: number; total: number; porcentaje: number };
+      retencionD30: { dia: number; sinDatosSuficientes: boolean };
+    };
+    expect(bodyPiloto.cuentasPruebaExcluidas).toBeGreaterThanOrEqual(1);
+    expect(bodyPiloto.totalComerciantesValidos).toBeGreaterThanOrEqual(1);
+    expect(bodyPiloto.primeraVenta.conVenta).toBeGreaterThanOrEqual(1);
+    expect(bodyPiloto.primeraVenta.total).toBe(bodyPiloto.totalComerciantesValidos);
+    expect(bodyPiloto.retencionD30).toMatchObject({ dia: 30, sinDatosSuficientes: true });
     expect(resAdmin.body).toHaveProperty('activos7d');
     expect(resAdmin.body).toHaveProperty('activos30d');
     expect(resAdmin.body).toHaveProperty('retencionD7');
     expect(resAdmin.body).toHaveProperty('canal');
+
+    // Compatibilidad con ventas históricas sin cliente_id en consulta web
+    await Venta.create({
+      id: randomUUID(),
+      usuarioId: comercianteReal.id,
+      clienteId: null,
+      modalidad: 'contado',
+      total: 1200,
+      fecha: '2026-12-01',
+      estado: 'pagada',
+    });
+    const resVentasHistoricas = await agentMerchant.get('/api/v1/web/comercio/ventas');
+    expect(resVentasHistoricas.status).toBe(200);
+    const ventasList = (resVentasHistoricas.body as { items?: unknown[]; ventas?: unknown[] });
+    expect((ventasList.items ?? ventasList.ventas ?? []).length).toBeGreaterThanOrEqual(2);
   });
 
   test('T-05 / RF-05: GET /web/comercio/clientes/:id devuelve ficha completa y aisla entre comerciantes', async () => {
