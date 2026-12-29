@@ -97,8 +97,8 @@ const operacionVentaContadoSchema = z
         items: z.array(itemVentaSchema).min(1),
         total: enteroPositivo,
         pago: pagoContadoSchema,
-        // A6 B-2: se admite null explícito y se trata como "sin cliente".
-        cliente_id: z.string().uuid().nullable().optional(),
+        // Regla vigente: toda venta nueva (contado o crédito) exige cliente registrado.
+        cliente_id: z.string().uuid(),
         codigo_provisional: z
           .string()
           .regex(/^P-\d{6}$/)
