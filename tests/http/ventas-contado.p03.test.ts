@@ -197,9 +197,20 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     await baseDatos.close();
   });
 
-  test('RF-16 CA1/CA2/CA4 y RF-48 CA2: contado efectivo sin cliente queda pagada con abono contado', async () => {
+  test('RF-16 CA1/CA2/CA4 y RF-48 CA2: contado efectivo sin cliente_id se rechaza con lote_invalido (D-26)', async () => {
     const identidad = await crearIdentidad();
     const operacion = operacionContado();
+    const respuesta = await push(identidad, [operacion]);
+
+    expect(respuesta.status).toBe(400);
+    expect((respuesta.body as { error: { codigo: string } }).error.codigo).toBe('lote_invalido');
+    expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
+  });
+
+  test('RF-16 CA1/CA2/CA4 y RF-48 CA2: contado efectivo con cliente queda pagada con abono contado', async () => {
+    const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionContado({ cliente_id: cliente.id });
     const respuesta = await push(identidad, [operacion]);
     const obtenido = primero(respuesta);
 
@@ -216,7 +227,7 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
         venta: {
           id: operacion.entidad_id,
           usuario_id: identidad.usuarioId,
-          cliente_id: null,
+          cliente_id: cliente.id,
           modalidad: 'contado',
           total: 5000,
           fecha: '2026-12-05',
@@ -303,7 +314,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16 CA3/CA5: transferencia con referencia conserva la referencia en el abono', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       pago: { id: randomUUID(), metodo_pago: 'transferencia', referencia: 'TRX-ABC-123' },
     });
     const obtenido = primero(await push(identidad, [operacion]));
@@ -326,7 +339,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16 CA3: transferencia sin referencia se acepta con referencia nula', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       pago: { id: randomUUID(), metodo_pago: 'transferencia' },
     });
     const obtenido = primero(await push(identidad, [operacion]));
@@ -340,7 +355,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16 CA3 y AM-12: la foto del comprobante no se admite en este incremento', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       pago: {
         id: randomUUID(),
         metodo_pago: 'transferencia',
@@ -368,7 +385,8 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test.each(casosPagoInvalido)('RF-16 CA1/CA5: rechaza contado %s', async (_caso, preparar) => {
     const identidad = await crearIdentidad();
-    const operacion = operacionContado();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionContado({ cliente_id: cliente.id });
     preparar(operacion);
     const respuesta = await push(identidad, [operacion]);
 
@@ -379,7 +397,8 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16 CA4 / RF-53: codigo_provisional se conserva y el servidor asigna codigo_comprobante definitivo', async () => {
     const identidad = await crearIdentidad();
-    const operacion = operacionContado({ codigo_provisional: 'P-000123' });
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionContado({ cliente_id: cliente.id, codigo_provisional: 'P-000123' });
     const obtenido = primero(await push(identidad, [operacion]));
 
     expect(obtenido).toMatchObject({
@@ -400,7 +419,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-15/RN 5.2.5: el servidor recalcula el total y reporta la diferencia sin perder el recalculado', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       items: [
         { id: randomUUID(), concepto: 'Artículo A', cantidad: 2, precio_unitario: 2000 },
         { id: randomUUID(), concepto: 'Artículo B', cantidad: 1, precio_unitario: 1000 },
@@ -427,7 +448,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     ['precio cero', [{ id: 'ID', concepto: 'X', cantidad: 1, precio_unitario: 0 }]],
   ])('RF-15 CA2/CA3: rechaza %s en ítems al contado', async (_caso, items) => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       items: items.map((item) => ({ ...item, id: randomUUID() })),
     });
     const respuesta = await push(identidad, [operacion]);
@@ -450,7 +473,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     ],
   ])('RF-15 CA1 y RF-48: rechaza desborde de %s sin persistencia parcial', async (_caso, items) => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       items: items.map((item) => ({ ...item, id: randomUUID() })),
       total: 1,
     });
@@ -464,7 +489,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-15 CA3: una cantidad mayor al INTEGER de PostgreSQL se rechaza en formato', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       items: [{ id: randomUUID(), concepto: 'X', cantidad: 2147483648, precio_unitario: 1 }],
       total: 1,
     });
@@ -479,7 +506,9 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16 y P-03: ítems con producto_id se rechazan (solo ítems manuales)', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       items: [
         {
           id: randomUUID(),
@@ -499,7 +528,8 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16: venta al contado sin ítems se rechaza', async () => {
     const identidad = await crearIdentidad();
-    const operacion = operacionContado({ items: [] });
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionContado({ cliente_id: cliente.id, items: [] });
     const respuesta = await push(identidad, [operacion]);
 
     expect(respuesta.status).toBe(400);
@@ -509,8 +539,10 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-16: ids de ítems duplicados se rechazan sin duplicar filas', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const itemId = randomUUID();
     const operacion = operacionContado({
+      cliente_id: cliente.id,
       items: [
         { id: itemId, concepto: 'Artículo A', cantidad: 1, precio_unitario: 3000 },
         { id: itemId, concepto: 'Artículo B', cantidad: 1, precio_unitario: 2000 },
@@ -532,7 +564,8 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     ['pago_inicial', { id: randomUUID(), monto: 1000, metodo_pago: 'efectivo' }],
   ])('RF-16 y contrato §2: contado rechaza el campo de crédito %s', async (campo, valor) => {
     const identidad = await crearIdentidad();
-    const operacion = operacionContado({ [campo]: valor });
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionContado({ cliente_id: cliente.id, [campo]: valor });
     const respuesta = await push(identidad, [operacion]);
 
     expect(respuesta.status).toBe(400);
@@ -544,7 +577,8 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     'RF-05/RF-48: colisión del identificador de %s queda rechazada e idempotente sin duplicar',
     async (tipo) => {
       const identidad = await crearIdentidad();
-      const inicial = operacionContado();
+      const cliente = await crearCliente(identidad.usuarioId);
+      const inicial = operacionContado({ cliente_id: cliente.id });
       expect(primero(await push(identidad, [inicial])).resultado).toBe('aceptada');
 
       const itemId = inicial.datos.items[0]?.id;
@@ -552,12 +586,13 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
       const pagoId = inicial.datos.pago.id;
       const segunda: OperacionContado =
         tipo === 'entidad'
-          ? operacionContado()
+          ? operacionContado({ cliente_id: cliente.id })
           : tipo === 'item'
             ? operacionContado({
+                cliente_id: cliente.id,
                 items: [{ id: itemId, concepto: 'Artículo repetido', cantidad: 1, precio_unitario: 5000 }],
               })
-            : operacionContado({ pago: { id: pagoId, metodo_pago: 'efectivo' } });
+            : operacionContado({ cliente_id: cliente.id, pago: { id: pagoId, metodo_pago: 'efectivo' } });
       if (tipo === 'entidad') segunda.entidad_id = inicial.entidad_id;
 
       const primera = primero(await push(identidad, [segunda]));
@@ -583,11 +618,13 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-05: entidad_id de una venta al contado ajena se rechaza sin revelar propietario', async () => {
     const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
     const ajena = await crearIdentidad();
-    const ventaAjena = operacionContado();
+    const clienteAjeno = await crearCliente(ajena.usuarioId);
+    const ventaAjena = operacionContado({ cliente_id: clienteAjeno.id });
     expect(primero(await push(ajena, [ventaAjena])).resultado).toBe('aceptada');
 
-    const operacion = operacionContado();
+    const operacion = operacionContado({ cliente_id: cliente.id });
     operacion.entidad_id = ventaAjena.entidad_id;
     const obtenido = primero(await push(identidad, [operacion]));
 
@@ -598,7 +635,8 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
 
   test('RF-48 CA2: reenviar la misma id_operacion devuelve duplicada y no duplica filas', async () => {
     const identidad = await crearIdentidad();
-    const operacion = operacionContado();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const operacion = operacionContado({ cliente_id: cliente.id });
     const primera = primero(await push(identidad, [operacion]));
     const repetida = primero(await push(identidad, [operacion]));
 
@@ -615,21 +653,20 @@ describe('P-03 — RF-16 y RF-48: venta al contado por /sync', () => {
     expect(await OperacionSync.count({ where: { idOperacion: operacion.id_operacion } })).toBe(1);
   });
 
-  test('RF-16 CA2: cliente_id null explícito se acepta y persiste como sin cliente', async () => {
+  test('RF-16 CA2: cliente_id null explícito se rechaza con lote_invalido (D-26)', async () => {
     const identidad = await crearIdentidad();
     const operacion = operacionContado({ cliente_id: null });
-    const obtenido = primero(await push(identidad, [operacion]));
+    const respuesta = await push(identidad, [operacion]);
 
-    expect(obtenido).toMatchObject({
-      resultado: 'aceptada',
-      registros: { venta: { cliente_id: null, estado: 'pagada' } },
-    });
-    expect((await Venta.findByPk(operacion.entidad_id))?.clienteId).toBeNull();
+    expect(respuesta.status).toBe(400);
+    expect((respuesta.body as { error: { codigo: string } }).error.codigo).toBe('lote_invalido');
+    expect(await Venta.count({ where: { id: operacion.entidad_id } })).toBe(0);
   });
 
   test('RF-16 CA4 y contrato §2: abono.crear sobre venta al contado se rechaza sin alterar venta ni pago', async () => {
     const identidad = await crearIdentidad();
-    const venta = operacionContado();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const venta = operacionContado({ cliente_id: cliente.id });
     expect(primero(await push(identidad, [venta])).resultado).toBe('aceptada');
 
     const abono = operacionAbono(venta.entidad_id, 1000);
