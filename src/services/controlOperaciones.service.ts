@@ -529,6 +529,7 @@ export const confirmarTraspasoWeb = async (
     const ahora = new Date();
     control.estado = 'web_activo';
     control.titular = 'web';
+    control.solicitudId = null;
     control.motivoBloqueo = 'operando_en_web';
     control.requiereConciliacion = false;
     if (ultimaSyncEn) {
