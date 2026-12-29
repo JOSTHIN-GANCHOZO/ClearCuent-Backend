@@ -1,6 +1,6 @@
 import { Op } from 'sequelize';
 
-import { Usuario } from '../models/index.js';
+import { Abono, Egreso, Usuario, Venta } from '../models/index.js';
 
 export type PeriodoEstadisticasAdmin = 'diario' | 'semanal' | 'mensual';
 
@@ -27,7 +27,38 @@ export interface CuentaComercianteAdmin {
   id: string;
   nombre: string;
   negocio: string;
+  esCuentaPrueba: boolean;
   fechaRegistro: string;
+}
+
+export interface MetricaCohorteRetencion {
+  dia: 7 | 30;
+  elegibles: number;
+  activos: number;
+  porcentaje: number | null;
+  sinDatosSuficientes: boolean;
+}
+
+export interface MetricasPilotoAdmin {
+  zona: 'America/Guayaquil';
+  fechaCorte: string;
+  generadoEn: string;
+  totalComerciantesValidos: number;
+  cuentasPruebaExcluidas: number;
+  activos7d: number;
+  activos30d: number;
+  primeraVenta: {
+    conVenta: number;
+    total: number;
+    porcentaje: number;
+  };
+  retencionD7: MetricaCohorteRetencion;
+  retencionD30: MetricaCohorteRetencion;
+  canal: {
+    estado: 'sin_atribuir';
+    etiqueta: 'Sin atribuir';
+    nota: string;
+  };
 }
 
 export interface ListaCuentasAdmin {
@@ -117,7 +148,7 @@ const construirVentanas = (
 
 export const obtenerResumenAdmin = async (): Promise<ResumenAdmin> => {
   const totalComerciantes = await Usuario.count({
-    where: { rol: 'MERCHANT' },
+    where: { rol: 'MERCHANT', esCuentaPrueba: false },
   });
 
   return {
@@ -141,6 +172,7 @@ export const obtenerEstadisticasRegistrosAdmin = async (
     attributes: ['creadoEn'],
     where: {
       rol: 'MERCHANT',
+      esCuentaPrueba: false,
       creadoEn: {
         [Op.between]: [desdeUtc, hastaUtc],
       },
@@ -183,7 +215,7 @@ export const listarCuentasAdmin = async (
   const offset = (pagina - 1) * limite;
   const { rows, count } = await Usuario.findAndCountAll({
     where: { rol: 'MERCHANT' },
-    attributes: ['id', 'nombre', 'negocio', 'creadoEn'],
+    attributes: ['id', 'nombre', 'negocio', 'esCuentaPrueba', 'creadoEn'],
     order: [
       ['creadoEn', 'DESC'],
       ['id', 'DESC'],
@@ -197,6 +229,7 @@ export const listarCuentasAdmin = async (
       id: usuario.id,
       nombre: usuario.nombre,
       negocio: usuario.negocio,
+      esCuentaPrueba: Boolean(usuario.esCuentaPrueba),
       fechaRegistro: usuario.creadoEn.toISOString(),
     })),
     paginacion: {
@@ -206,4 +239,160 @@ export const listarCuentasAdmin = async (
       totalPaginas: count === 0 ? 0 : Math.ceil(count / limite),
     },
   };
+};
+
+export interface EntradaComerciantePiloto {
+  id: string;
+  esCuentaPrueba: boolean;
+  creadoEn: Date;
+}
+
+export interface EntradaOperacionPiloto {
+  usuarioId: string;
+  fecha: string;
+  esVenta: boolean;
+}
+
+// B.1 (T-03): cálculo puro y determinista de indicadores agregados del piloto sin datos privados.
+export const calcularMetricasPiloto = (
+  comerciantes: EntradaComerciantePiloto[],
+  operaciones: EntradaOperacionPiloto[],
+  ahora = new Date(),
+): MetricasPilotoAdmin => {
+  const hoyLocal = obtenerFechaLocal(ahora);
+  const inicio7d = sumarDiasYmd(hoyLocal, -6);
+  const inicio30d = sumarDiasYmd(hoyLocal, -29);
+
+  const validos = comerciantes.filter((c) => !c.esCuentaPrueba);
+  const idsValidos = new Set(validos.map((c) => c.id));
+  const cuentasPruebaExcluidas = comerciantes.length - validos.length;
+
+  const activos7dSet = new Set<string>();
+  const activos30dSet = new Set<string>();
+  const conVentaSet = new Set<string>();
+  const fechasPorUsuario = new Map<string, Set<string>>();
+
+  for (const op of operaciones) {
+    if (!idsValidos.has(op.usuarioId)) continue;
+    if (op.fecha >= inicio7d && op.fecha <= hoyLocal) {
+      activos7dSet.add(op.usuarioId);
+    }
+    if (op.fecha >= inicio30d && op.fecha <= hoyLocal) {
+      activos30dSet.add(op.usuarioId);
+    }
+    if (op.esVenta) {
+      conVentaSet.add(op.usuarioId);
+    }
+    let setFechas = fechasPorUsuario.get(op.usuarioId);
+    if (!setFechas) {
+      setFechas = new Set<string>();
+      fechasPorUsuario.set(op.usuarioId, setFechas);
+    }
+    setFechas.add(op.fecha);
+  }
+
+  const calcularCohorte = (dia: 7 | 30): MetricaCohorteRetencion => {
+    let elegibles = 0;
+    let activos = 0;
+    for (const c of validos) {
+      const fechaRegistro = obtenerFechaLocal(new Date(c.creadoEn));
+      const fechaObjetivo = sumarDiasYmd(fechaRegistro, dia);
+      // Solo es elegible cuando su día de observación ya terminó (fechaObjetivo < hoyLocal).
+      if (fechaObjetivo < hoyLocal) {
+        elegibles += 1;
+        if (fechasPorUsuario.get(c.id)?.has(fechaObjetivo)) {
+          activos += 1;
+        }
+      }
+    }
+    if (elegibles === 0) {
+      return {
+        dia,
+        elegibles: 0,
+        activos: 0,
+        porcentaje: null,
+        sinDatosSuficientes: true,
+      };
+    }
+    return {
+      dia,
+      elegibles,
+      activos,
+      porcentaje: Number(((activos / elegibles) * 100).toFixed(1)),
+      sinDatosSuficientes: false,
+    };
+  };
+
+  const total = validos.length;
+  const conVenta = conVentaSet.size;
+  return {
+    zona: ZONA_HORARIA,
+    fechaCorte: hoyLocal,
+    generadoEn: ahora.toISOString(),
+    totalComerciantesValidos: total,
+    cuentasPruebaExcluidas,
+    activos7d: activos7dSet.size,
+    activos30d: activos30dSet.size,
+    primeraVenta: {
+      conVenta,
+      total,
+      porcentaje: total === 0 ? 0 : Number(((conVenta / total) * 100).toFixed(1)),
+    },
+    retencionD7: calcularCohorte(7),
+    retencionD30: calcularCohorte(30),
+    canal: {
+      estado: 'sin_atribuir',
+      etiqueta: 'Sin atribuir',
+      nota: 'Atribución por canal (web vs móvil) pendiente de columna de origen en Bloque C/D.',
+    },
+  };
+};
+
+export const obtenerMetricasPilotoAdmin = async (): Promise<MetricasPilotoAdmin> => {
+  const comerciantes = await Usuario.findAll({
+    where: { rol: 'MERCHANT' },
+    attributes: ['id', 'esCuentaPrueba', 'creadoEn'],
+    raw: true,
+  });
+
+  const idsValidos = comerciantes.filter((c) => !c.esCuentaPrueba).map((c) => c.id);
+  if (idsValidos.length === 0) {
+    return calcularMetricasPiloto(comerciantes, []);
+  }
+
+  const [ventas, abonos, egresos] = await Promise.all([
+    Venta.findAll({
+      attributes: ['usuarioId', 'fecha'],
+      where: {
+        usuarioId: { [Op.in]: idsValidos },
+        estado: { [Op.ne]: 'anulada' },
+      },
+      raw: true,
+    }),
+    Abono.findAll({
+      attributes: ['usuarioId', 'fecha'],
+      where: {
+        usuarioId: { [Op.in]: idsValidos },
+        estado: 'vigente',
+        tipo: 'abono',
+      },
+      raw: true,
+    }),
+    Egreso.findAll({
+      attributes: ['usuarioId', 'fecha'],
+      where: {
+        usuarioId: { [Op.in]: idsValidos },
+        estado: 'vigente',
+      },
+      raw: true,
+    }),
+  ]);
+
+  const operaciones: EntradaOperacionPiloto[] = [
+    ...ventas.map((v) => ({ usuarioId: v.usuarioId, fecha: v.fecha, esVenta: true })),
+    ...abonos.map((a) => ({ usuarioId: a.usuarioId, fecha: a.fecha, esVenta: false })),
+    ...egresos.map((e) => ({ usuarioId: e.usuarioId, fecha: e.fecha, esVenta: false })),
+  ];
+
+  return calcularMetricasPiloto(comerciantes, operaciones);
 };
