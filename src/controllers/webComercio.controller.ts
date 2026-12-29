@@ -8,6 +8,7 @@ import {
   listarClientesComercioWeb,
   listarEgresosComercioWeb,
   listarVentasComercioWeb,
+  obtenerDetalleClienteComercioWeb,
   obtenerDetalleVentaComercioWeb,
   obtenerResumenComercioWeb,
 } from '../services/webComercio.service.js';
@@ -143,6 +144,33 @@ export const crearClienteComercio = async (
     const identidad = obtenerIdentidadAcceso(res);
     const cliente = await crearClienteComercioWeb(identidad.usuarioId, parsed.data);
     res.status(201).json({ cliente });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const obtenerDetalleClienteComercio = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const idParsed = uuidSchema.safeParse(req.params.id);
+  if (!idParsed.success) {
+    res.status(400).json({
+      error: { codigo: 'datos_invalidos', mensaje: 'Identificador de cliente inválido', detalles: [] },
+    });
+    return;
+  }
+  try {
+    const identidad = obtenerIdentidadAcceso(res);
+    const detalle = await obtenerDetalleClienteComercioWeb(identidad.usuarioId, idParsed.data);
+    if (!detalle) {
+      res.status(404).json({
+        error: { codigo: 'registro_inexistente', mensaje: 'El cliente no existe', detalles: [] },
+      });
+      return;
+    }
+    res.status(200).json(detalle);
   } catch (error) {
     next(error);
   }

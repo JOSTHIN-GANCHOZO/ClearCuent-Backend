@@ -6,6 +6,7 @@ import {
   listarClientesComercio,
   listarEgresosComercio,
   listarVentasComercio,
+  obtenerDetalleClienteComercio,
   obtenerDetalleVentaComercio,
   obtenerResumenComercio,
 } from '../controllers/webComercio.controller.js';
@@ -19,6 +20,7 @@ export const crearWebComercioRouter = (): Router => {
 
   router.get('/resumen', obtenerResumenComercio);
   router.get('/clientes', listarClientesComercio);
+  router.get('/clientes/:id', obtenerDetalleClienteComercio);
   router.post('/clientes', crearClienteComercio);
   router.get('/ventas', listarVentasComercio);
   router.get('/ventas/:id', obtenerDetalleVentaComercio);
