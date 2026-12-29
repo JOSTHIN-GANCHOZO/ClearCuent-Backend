@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 
 import { obtenerIdentidadAcceso } from '../middleware/auth.middleware.js';
+import { extraerContextoControl } from '../middleware/webAuth.middleware.js';
 import {
   crearProductoSchema,
   editarProductoSchema,
@@ -56,7 +57,8 @@ export const crear = async (req: Request, res: Response, next: NextFunction): Pr
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const producto = await crearProducto(identidad.usuarioId, parsed.data);
+    const contextoControl = extraerContextoControl(req, res);
+    const producto = await crearProducto(identidad.usuarioId, parsed.data, contextoControl);
     res.status(201).json({ producto });
   } catch (error) {
     next(error);
@@ -77,7 +79,8 @@ export const importar = async (req: Request, res: Response, next: NextFunction):
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const productos = await importarProductos(identidad.usuarioId, parsed.data.productos);
+    const contextoControl = extraerContextoControl(req, res);
+    const productos = await importarProductos(identidad.usuarioId, parsed.data.productos, contextoControl);
     res.status(201).json({ productos, total_importados: productos.length });
   } catch (error) {
     next(error);
@@ -101,7 +104,8 @@ export const editar = async (req: Request, res: Response, next: NextFunction): P
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const producto = await editarProducto(identidad.usuarioId, idParsed.data, bodyParsed.data);
+    const contextoControl = extraerContextoControl(req, res);
+    const producto = await editarProducto(identidad.usuarioId, idParsed.data, bodyParsed.data, contextoControl);
     res.status(200).json({ producto });
   } catch (error) {
     next(error);

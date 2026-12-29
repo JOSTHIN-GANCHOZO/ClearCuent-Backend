@@ -1,5 +1,10 @@
+import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { Egreso } from '../models/index.js';
 import type { EditarEgresoEntrada } from '../schemas/egreso.schema.js';
+import {
+  verificarControlMutacion,
+  type ContextoControlMutacion,
+} from './controlOperaciones.service.js';
 
 export class ErrorEgreso extends Error {
   constructor(public readonly codigo: 'registro_inexistente' | 'egreso_anulado') {
@@ -25,14 +30,21 @@ export const editarEgreso = async (
   usuarioId: string,
   egresoId: string,
   cambios: EditarEgresoEntrada,
-) => {
-  const egreso = await Egreso.findOne({ where: { id: egresoId, usuarioId } });
-  if (!egreso) throw new ErrorEgreso('registro_inexistente');
-  if (egreso.estado === 'anulado') throw new ErrorEgreso('egreso_anulado');
+  contextoControl?: ContextoControlMutacion,
+) =>
+  obtenerBaseDatos().transaction(async (transaction) => {
+    await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    const egreso = await Egreso.findOne({
+      where: { id: egresoId, usuarioId },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!egreso) throw new ErrorEgreso('registro_inexistente');
+    if (egreso.estado === 'anulado') throw new ErrorEgreso('egreso_anulado');
 
-  const cambiosDefinidos = Object.fromEntries(
-    Object.entries(cambios).filter(([, valor]) => valor !== undefined),
-  );
-  await egreso.update(cambiosDefinidos);
-  return serializarEgreso(egreso);
-};
+    const cambiosDefinidos = Object.fromEntries(
+      Object.entries(cambios).filter(([, valor]) => valor !== undefined),
+    );
+    await egreso.update(cambiosDefinidos, { transaction });
+    return serializarEgreso(egreso);
+  });

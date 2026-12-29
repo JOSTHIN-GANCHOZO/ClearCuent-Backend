@@ -194,6 +194,8 @@ export const pushSyncSchema = z
   .object({
     version_contrato: z.literal(1),
     dispositivo_id: z.string().uuid(),
+    pre_corte_cesion: z.boolean().optional(),
+    modo_conciliacion: z.enum(['normal', 'tardia']).optional(),
     operaciones: z
       .array(
         // RF-16: venta.crear admite dos variantes estrictas según `datos.modalidad`

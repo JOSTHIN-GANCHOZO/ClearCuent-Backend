@@ -19,6 +19,10 @@ import {
 import type { PushSyncEntrada } from '../schemas/sync.schema.js';
 import { calcularCronogramaCuotas } from '../utils/cronogramaCuotas.js';
 import { serializarCliente } from './clientes.service.js';
+import {
+  ErrorControlOperaciones,
+  validarControlOperacionMovil,
+} from './controlOperaciones.service.js';
 import { serializarEgreso } from './egresos.service.js';
 
 type ResultadoOperacion = {
@@ -1232,6 +1236,7 @@ const procesarOperacion = async (
   dispositivoId: string,
   operacion: PushSyncEntrada['operaciones'][number],
   transaction: Transaction,
+  opciones: { esPreCorteCesion?: boolean | undefined; modoConciliacion?: 'normal' | 'tardia' | undefined } = {},
 ): Promise<ResultadoOperacion> => {
   const existente = await OperacionSync.findByPk(operacion.id_operacion, { transaction });
   if (existente) {
@@ -1248,6 +1253,26 @@ const procesarOperacion = async (
       resultado: 'duplicada',
       resultado_original: original.resultado as 'aceptada' | 'rechazada',
     };
+  }
+
+  const esOperacionProtegida =
+    operacion.tipo !== 'cliente.crear' ||
+    (operacion.datos.limite_credito !== null && operacion.datos.limite_credito !== undefined);
+
+  if (esOperacionProtegida && opciones.modoConciliacion !== 'tardia') {
+    try {
+      await validarControlOperacionMovil(
+        usuarioId,
+        dispositivoId,
+        { esPreCorteCesion: Boolean(opciones.esPreCorteCesion) },
+        transaction,
+      );
+    } catch (error) {
+      if (error instanceof ErrorControlOperaciones) {
+        return resultadoRechazado(operacion.id_operacion, error.codigo, error.mensaje);
+      }
+      throw error;
+    }
   }
 
   if (operacion.tipo === 'egreso.crear') {
@@ -1522,11 +1547,15 @@ export const pushClientes = async (
   if (entrada.dispositivo_id !== dispositivoId) throw new Error('sesion_revocada');
   const resultados: ResultadoOperacion[] = [];
   const baseDatos = obtenerBaseDatos();
+  const opciones = {
+    esPreCorteCesion: entrada.pre_corte_cesion,
+    modoConciliacion: entrada.modo_conciliacion,
+  };
   for (const operacion of entrada.operaciones) {
     try {
       resultados.push(
         await baseDatos.transaction((transaction) =>
-          procesarOperacion(usuarioId, dispositivoId, operacion, transaction),
+          procesarOperacion(usuarioId, dispositivoId, operacion, transaction, opciones),
         ),
       );
     } catch (error) {
@@ -1535,7 +1564,7 @@ export const pushClientes = async (
       // transacción perdedora se reabre para devolver la respuesta ya persistida.
       resultados.push(
         await baseDatos.transaction((transaction) =>
-          procesarOperacion(usuarioId, dispositivoId, operacion, transaction),
+          procesarOperacion(usuarioId, dispositivoId, operacion, transaction, opciones),
         ),
       );
     }

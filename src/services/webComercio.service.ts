@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Op } from 'sequelize';
 
+import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
   Abono,
   Cliente,
@@ -10,6 +11,10 @@ import {
   Venta,
   VentaItem,
 } from '../models/index.js';
+import {
+  verificarControlMutacion,
+  type ContextoControlMutacion,
+} from './controlOperaciones.service.js';
 
 export const formatearYmdZona = (fecha: Date, zona: string): string => {
   try {
@@ -867,19 +872,26 @@ export const crearEgresoComercioWeb = async (
     monto: number;
     fecha: string;
   },
+  contextoControl?: ContextoControlMutacion,
 ) => {
   const ahora = new Date();
-  const creado = await Egreso.create({
-    id: randomUUID(),
-    usuarioId,
-    tipo: datos.tipo,
-    concepto: datos.concepto,
-    monto: datos.monto,
-    fecha: datos.fecha,
-    estado: 'vigente',
-    motivoAnulacion: null,
-    creadoEn: ahora,
-    actualizadoEn: ahora,
+  const creado = await obtenerBaseDatos().transaction(async (transaction) => {
+    await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    return Egreso.create(
+      {
+        id: randomUUID(),
+        usuarioId,
+        tipo: datos.tipo,
+        concepto: datos.concepto,
+        monto: datos.monto,
+        fecha: datos.fecha,
+        estado: 'vigente',
+        motivoAnulacion: null,
+        creadoEn: ahora,
+        actualizadoEn: ahora,
+      },
+      { transaction },
+    );
   });
 
   return {

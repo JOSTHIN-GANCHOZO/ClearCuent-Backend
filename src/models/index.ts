@@ -4,6 +4,8 @@ import { inicializarCodigoRecuperacion } from './codigoRecuperacion.model.js';
 import { inicializarConfigRecordatorio } from './configRecordatorio.model.js';
 import { inicializarContextoAuthWeb } from './contextoAuthWeb.model.js';
 import { inicializarCliente } from './cliente.model.js';
+import { inicializarControlOperacion } from './controlOperacion.model.js';
+import { inicializarControlSolicitud } from './controlSolicitud.model.js';
 import { inicializarCuentaCobro } from './cuentaCobro.model.js';
 import { inicializarDispositivo } from './dispositivo.model.js';
 import { inicializarIntentoAutenticacion } from './intentoAutenticacion.model.js';
@@ -44,12 +46,16 @@ export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarContextoAuthWeb(sequelize);
   inicializarSesionWeb(sequelize);
   inicializarSolicitudMejora(sequelize);
+  inicializarControlOperacion(sequelize);
+  inicializarControlSolicitud(sequelize);
 };
 
 export { CodigoRecuperacion } from './codigoRecuperacion.model.js';
 export { ConfigRecordatorio } from './configRecordatorio.model.js';
 export { ContextoAuthWeb } from './contextoAuthWeb.model.js';
 export { Cliente } from './cliente.model.js';
+export { ControlOperacion } from './controlOperacion.model.js';
+export { ControlSolicitud } from './controlSolicitud.model.js';
 export { CuentaCobro } from './cuentaCobro.model.js';
 export { Dispositivo } from './dispositivo.model.js';
 export { IntentoAutenticacion } from './intentoAutenticacion.model.js';

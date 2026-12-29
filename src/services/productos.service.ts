@@ -8,6 +8,10 @@ import {
   subirImagenProductoR2,
   type MimeImagenProducto,
 } from './almacenamientoR2.service.js';
+import {
+  verificarControlMutacion,
+  type ContextoControlMutacion,
+} from './controlOperaciones.service.js';
 
 export class ErrorProducto extends Error {
   constructor(
@@ -100,24 +104,34 @@ export const crearProducto = async (
     stock?: number | null | undefined;
     stock_minimo?: number | null | undefined;
   },
+  contextoControl?: ContextoControlMutacion,
 ) => {
   const codigoLimpio = await verificarCodigoUnico(usuarioId, datos.codigo);
   const ahora = new Date();
-  const producto = await Producto.create({
-    id: randomUUID(),
-    usuarioId,
-    codigo: codigoLimpio,
-    nombre: datos.nombre.trim(),
-    precio: datos.precio,
-    precioCosto: datos.precio_costo ?? null,
-    categoria: datos.categoria?.trim() || null,
-    activo: true,
-    stock: datos.stock ?? null,
-    stockMinimo: datos.stock !== null && datos.stock !== undefined ? (datos.stock_minimo ?? null) : null,
-    imagenClave: null,
-    imagenUrl: null,
-    creadoEn: ahora,
-    actualizadoEn: ahora,
+  const tieneStock = datos.stock !== null && datos.stock !== undefined;
+  const producto = await obtenerBaseDatos().transaction(async (transaction) => {
+    if (tieneStock) {
+      await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    }
+    return Producto.create(
+      {
+        id: randomUUID(),
+        usuarioId,
+        codigo: codigoLimpio,
+        nombre: datos.nombre.trim(),
+        precio: datos.precio,
+        precioCosto: datos.precio_costo ?? null,
+        categoria: datos.categoria?.trim() || null,
+        activo: true,
+        stock: datos.stock ?? null,
+        stockMinimo: tieneStock ? (datos.stock_minimo ?? null) : null,
+        imagenClave: null,
+        imagenUrl: null,
+        creadoEn: ahora,
+        actualizadoEn: ahora,
+      },
+      { transaction },
+    );
   });
   return serializarProducto(producto);
 };
@@ -133,9 +147,14 @@ export const importarProductos = async (
     stock?: number | null | undefined;
     stock_minimo?: number | null | undefined;
   }[],
+  contextoControl?: ContextoControlMutacion,
 ) => {
   const ahora = new Date();
+  const incluyeStock = items.some((item) => item.stock !== null && item.stock !== undefined);
   const creados = await obtenerBaseDatos().transaction(async (transaction) => {
+    if (incluyeStock) {
+      await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    }
     const registros = items.map((item) => ({
       id: randomUUID(),
       usuarioId,
@@ -170,30 +189,49 @@ export const editarProducto = async (
     stock?: number | null | undefined;
     stock_minimo?: number | null | undefined;
   },
-) => {
-  const producto = await Producto.findOne({ where: { id: productoId, usuarioId } });
-  if (!producto) throw new ErrorProducto('producto_no_disponible');
+  contextoControl?: ContextoControlMutacion,
+) =>
+  obtenerBaseDatos().transaction(async (transaction) => {
+    const producto = await Producto.findOne({
+      where: { id: productoId, usuarioId },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!producto) throw new ErrorProducto('producto_no_disponible');
 
-  if (datos.codigo !== undefined) {
-    producto.codigo = await verificarCodigoUnico(usuarioId, datos.codigo, productoId);
-  }
-  if (datos.nombre !== undefined) producto.nombre = datos.nombre.trim();
-  if (datos.precio !== undefined) producto.precio = datos.precio;
-  if (datos.precio_costo !== undefined) producto.precioCosto = datos.precio_costo;
-  if (datos.categoria !== undefined) producto.categoria = datos.categoria?.trim() || null;
-  if (datos.activo !== undefined) producto.activo = datos.activo;
-  if (datos.stock !== undefined) {
-    producto.stock = datos.stock;
-    if (datos.stock === null) producto.stockMinimo = null;
-  }
-  if (datos.stock_minimo !== undefined && producto.stock !== null) {
-    producto.stockMinimo = datos.stock_minimo;
-  }
-  producto.actualizadoEn = new Date();
+    const stockActual =
+      producto.stock === null || producto.stock === undefined ? null : Number(producto.stock);
+    const stockMinActual =
+      producto.stockMinimo === null || producto.stockMinimo === undefined
+        ? null
+        : Number(producto.stockMinimo);
+    const cambiaStock =
+      (datos.stock !== undefined && datos.stock !== stockActual) ||
+      (datos.stock_minimo !== undefined && datos.stock_minimo !== stockMinActual);
+    if (cambiaStock) {
+      await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    }
 
-  await producto.save();
-  return serializarProducto(producto);
-};
+    if (datos.codigo !== undefined) {
+      producto.codigo = await verificarCodigoUnico(usuarioId, datos.codigo, productoId);
+    }
+    if (datos.nombre !== undefined) producto.nombre = datos.nombre.trim();
+    if (datos.precio !== undefined) producto.precio = datos.precio;
+    if (datos.precio_costo !== undefined) producto.precioCosto = datos.precio_costo;
+    if (datos.categoria !== undefined) producto.categoria = datos.categoria?.trim() || null;
+    if (datos.activo !== undefined) producto.activo = datos.activo;
+    if (datos.stock !== undefined) {
+      producto.stock = datos.stock;
+      if (datos.stock === null) producto.stockMinimo = null;
+    }
+    if (datos.stock_minimo !== undefined && producto.stock !== null) {
+      producto.stockMinimo = datos.stock_minimo;
+    }
+    producto.actualizadoEn = new Date();
+
+    await producto.save({ transaction });
+    return serializarProducto(producto);
+  });
 
 // RN 5.1.3: un producto con ventas no se elimina, solo se desactiva.
 export const eliminarProducto = async (usuarioId: string, productoId: string): Promise<void> => {

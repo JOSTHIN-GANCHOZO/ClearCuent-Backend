@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 
 import { obtenerIdentidadAcceso } from '../middleware/auth.middleware.js';
+import { extraerContextoControl } from '../middleware/webAuth.middleware.js';
 import {
   crearClienteComercioWeb,
   crearEgresoComercioWeb,
@@ -253,7 +254,8 @@ export const crearEgresoComercio = async (
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const egreso = await crearEgresoComercioWeb(identidad.usuarioId, parsed.data);
+    const contextoControl = extraerContextoControl(req, res);
+    const egreso = await crearEgresoComercioWeb(identidad.usuarioId, parsed.data, contextoControl);
     res.status(201).json({ egreso });
   } catch (error) {
     next(error);

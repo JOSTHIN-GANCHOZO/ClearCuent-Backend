@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 import { ErrorAuth } from '../services/auth.service.js';
 import { ErrorCliente } from '../services/clientes.service.js';
+import { ErrorControlOperaciones } from '../services/controlOperaciones.service.js';
 import { ErrorEgreso } from '../services/egresos.service.js';
 import { ErrorR2 } from '../services/almacenamientoR2.service.js';
 import { ErrorProducto } from '../services/productos.service.js';
@@ -186,6 +187,18 @@ export const manejarErrores = (
         codigo: error.codigo,
         mensaje: respuesta.mensaje,
         detalles: [],
+      },
+    });
+    return;
+  }
+
+  if (error instanceof ErrorControlOperaciones) {
+    res.status(error.estadoHttp).json({
+      error: {
+        codigo: error.codigo,
+        mensaje: error.mensaje,
+        detalles: [],
+        ...(error.estadoControl ? { control: error.estadoControl } : {}),
       },
     });
     return;

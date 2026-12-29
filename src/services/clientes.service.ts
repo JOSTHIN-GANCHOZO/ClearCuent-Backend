@@ -1,5 +1,10 @@
+import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { Cliente } from '../models/index.js';
 import type { EditarClienteEntrada } from '../schemas/cliente.schema.js';
+import {
+  verificarControlMutacion,
+  type ContextoControlMutacion,
+} from './controlOperaciones.service.js';
 
 export class ErrorCliente extends Error {
   constructor(public readonly codigo: 'registro_inexistente') {
@@ -28,21 +33,38 @@ export const editarCliente = async (
   usuarioId: string,
   clienteId: string,
   cambios: EditarClienteEntrada,
-) => {
-  const cliente = await Cliente.findOne({ where: { id: clienteId, usuarioId } });
-  if (!cliente) throw new ErrorCliente('registro_inexistente');
-  const cambiosDefinidos = Object.fromEntries(
-    Object.entries(cambios)
-      .filter(([, valor]) => valor !== undefined)
-      .map(([campo, valor]) => [
-        campo === 'recordatorios_activos'
-          ? 'recordatoriosActivos'
-          : campo === 'limite_credito'
-            ? 'limiteCredito'
-            : campo,
-        valor,
-      ]),
-  );
-  await cliente.update(cambiosDefinidos);
-  return serializarCliente(cliente);
-};
+  contextoControl?: ContextoControlMutacion,
+) =>
+  obtenerBaseDatos().transaction(async (transaction) => {
+    const cliente = await Cliente.findOne({
+      where: { id: clienteId, usuarioId },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!cliente) throw new ErrorCliente('registro_inexistente');
+
+    const limiteActual =
+      cliente.limiteCredito === null || cliente.limiteCredito === undefined
+        ? null
+        : Number(cliente.limiteCredito);
+    const cambiaLimite =
+      cambios.limite_credito !== undefined && cambios.limite_credito !== limiteActual;
+    if (cambiaLimite) {
+      await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    }
+
+    const cambiosDefinidos = Object.fromEntries(
+      Object.entries(cambios)
+        .filter(([, valor]) => valor !== undefined)
+        .map(([campo, valor]) => [
+          campo === 'recordatorios_activos'
+            ? 'recordatoriosActivos'
+            : campo === 'limite_credito'
+              ? 'limiteCredito'
+              : campo,
+          valor,
+        ]),
+    );
+    await cliente.update(cambiosDefinidos, { transaction });
+    return serializarCliente(cliente);
+  });
