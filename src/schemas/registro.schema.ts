@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { contrasenaFuerteSchema } from './contrasena.schema.js';
+
 const normalizarTextoRegistro = (valor: string): string =>
   valor.normalize('NFC').trim().replace(/ +/g, ' ');
 
@@ -69,18 +71,7 @@ const negocioRegistroSchema = z
   });
 
 // RF-01 CA3/RN 5.5.4: la misma regla se valida en cliente y servidor.
-const contrasenaSchema = z
-  .string()
-  .refine((valor) => [...valor].length >= 10, 'La contraseña debe tener al menos 10 caracteres')
-  .refine((valor) => [...valor].length <= 64, 'La contraseña debe tener como máximo 64 caracteres')
-  .refine(
-    (valor) => !/\p{Cc}/u.test(valor),
-    'La contraseña no puede incluir saltos de línea ni caracteres de control',
-  )
-  .refine((valor) => /\p{Lu}/u.test(valor), 'La contraseña debe incluir una mayúscula')
-  .refine((valor) => /\p{Ll}/u.test(valor), 'La contraseña debe incluir una minúscula')
-  .refine((valor) => /\p{N}/u.test(valor), 'La contraseña debe incluir un número')
-  .refine((valor) => /[\p{P}\p{S}]/u.test(valor), 'La contraseña debe incluir un símbolo');
+const contrasenaSchema = contrasenaFuerteSchema;
 
 const esZonaHorariaValida = (valor: string): boolean => {
   try {

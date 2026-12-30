@@ -7,7 +7,9 @@ import {
   autenticarTokenAcceso,
   exigirRol,
   exigirSesionAccesoActiva,
+  obtenerIdentidadAcceso,
 } from './auth.middleware.js';
+import type { ContextoControlMutacion } from '../services/controlOperaciones.service.js';
 
 const METODOS_MUTABLES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -32,6 +34,7 @@ export const autenticarSesionWeb =
         sesionId: sesion.sesionId,
         rol: sesion.rol,
       };
+      res.locals.origenCanal = 'WEB';
       next();
     } catch (error) {
       next(error);
@@ -65,7 +68,21 @@ export const autenticarTokenOWebMerchant = async (
         next(errRol);
         return;
       }
+      res.locals.origenCanal = 'MOVIL';
       void exigirSesionAccesoActiva(req, res, next);
     });
   });
+};
+
+export const extraerContextoControl = (req: Request, res: Response): ContextoControlMutacion => {
+  const identidad = obtenerIdentidadAcceso(res);
+  const rawVersion = req.header('x-control-version');
+  const parsed = rawVersion ? Number(rawVersion) : undefined;
+  const versionEsperada =
+    parsed !== undefined && Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+  return {
+    origenCanal: res.locals.origenCanal === 'WEB' ? 'WEB' : 'MOVIL',
+    actorId: identidad.dispositivoId,
+    versionEsperada,
+  };
 };

@@ -1,7 +1,9 @@
 import { Router } from 'express';
 
 import {
+  listarAuditoriaAdmin,
   listarCuentas,
+  obtenerAuditoriaAdmin,
   obtenerEstadisticasRegistros,
   obtenerMetricasPiloto,
   obtenerResumen,
@@ -23,6 +25,8 @@ export const crearAdminRouter = (): Router => {
   router.get('/cuentas', listarCuentas);
   router.get('/solicitudes', listarAdmin);
   router.patch('/solicitudes/:id', actualizarEstadoAdmin);
+  router.get('/auditoria', listarAuditoriaAdmin);
+  router.get('/auditoria/:id', obtenerAuditoriaAdmin);
 
   return router;
 };

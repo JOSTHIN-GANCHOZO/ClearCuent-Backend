@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 import { esProduccion } from '../config/entorno.js';
+import { registrarEventoAuditoriaSeguro } from './auditoria.service.js';
 
 export type MimeImagenProducto = 'image/jpeg' | 'image/png' | 'image/webp';
 
@@ -121,8 +122,11 @@ export const subirComprobanteAbonoR2 = (
 ): Promise<{ clave: string; url: string }> =>
   subirImagenR2('comprobantes', usuarioId, abonoId, mimeType, contenido);
 
-export const eliminarObjetoR2 = async (clave: string | null | undefined): Promise<void> => {
-  if (!clave) return;
+export const eliminarObjetoR2 = async (
+  clave: string | null | undefined,
+  maxReintentos = 3,
+): Promise<boolean> => {
+  if (!clave) return true;
   const config = leerConfigR2();
   if (!config) {
     if (!esProduccion()) {
@@ -132,15 +136,48 @@ export const eliminarObjetoR2 = async (clave: string | null | undefined): Promis
         await unlink(destino).catch(() => undefined);
       }
     }
-    return;
+    return true;
   }
   const cliente = crearClienteR2(config);
-  await cliente
-    .send(
-      new DeleteObjectCommand({
-        Bucket: config.bucket,
-        Key: clave,
-      }),
-    )
-    .catch(() => undefined);
+  for (let intento = 1; intento <= maxReintentos; intento++) {
+    try {
+      await cliente.send(
+        new DeleteObjectCommand({
+          Bucket: config.bucket,
+          Key: clave,
+        }),
+      );
+      return true;
+    } catch {
+      if (intento < maxReintentos) {
+        await new Promise((r) => setTimeout(r, 150 * intento));
+      }
+    }
+  }
+  console.warn('[r2] No se pudo eliminar objeto tras reintentos');
+  return false;
+};
+
+export const eliminarObjetosR2ConReintento = async (
+  claves: string[],
+): Promise<{ eliminadas: number; fallidas: number }> => {
+  let eliminadas = 0;
+  let fallidas = 0;
+  for (const clave of claves) {
+    const ok = await eliminarObjetoR2(clave);
+    if (ok) eliminadas += 1;
+    else fallidas += 1;
+  }
+  if (fallidas > 0) {
+    await registrarEventoAuditoriaSeguro({
+      actorId: null,
+      actorRol: 'SISTEMA',
+      accion: 'r2.eliminacion.fallida',
+      entidad: 'almacenamiento_r2',
+      resultado: 'fallo',
+      motivo: 'reintentos_agotados',
+      metadatos: { eliminadas, fallidas },
+    });
+  }
+  return { eliminadas, fallidas };
 };

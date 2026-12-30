@@ -4,7 +4,14 @@ import argon2 from 'argon2';
 import { Op, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
-import { CodigoRecuperacion, IntentoAutenticacion, Sesion, Usuario } from '../models/index.js';
+import {
+  CodigoRecuperacion,
+  ControlOperacion,
+  IntentoAutenticacion,
+  Sesion,
+  SesionWeb,
+  Usuario,
+} from '../models/index.js';
 import type {
   ConfirmacionRecuperacionEntrada,
   RestablecimientoContrasenaEntrada,
@@ -300,6 +307,17 @@ export const restablecerContrasena = async (
 
       await usuario.update({ hashContrasena }, { transaction });
       await codigo.update({ comprobanteUsadoEn: ahora }, { transaction });
+      await CodigoRecuperacion.update(
+        { invalidadoEn: ahora },
+        {
+          where: {
+            usuarioId: usuario.id,
+            id: { [Op.ne]: codigo.id },
+            invalidadoEn: { [Op.is]: null },
+          },
+          transaction,
+        },
+      );
       await IntentoAutenticacion.destroy({
         where: { correo: usuario.correo },
         transaction,
@@ -311,6 +329,38 @@ export const restablecerContrasena = async (
           transaction,
         },
       );
+      // P0.2: invalidar también sesiones web activas y proteger el control exclusivo C-01 si la web era titular.
+      await SesionWeb.update(
+        { revocadoEn: ahora, motivoRevocacion: 'recuperacion_contrasena' },
+        {
+          where: { usuarioId: usuario.id, revocadoEn: { [Op.is]: null } },
+          transaction,
+        },
+      );
+      const control = await ControlOperacion.findByPk(usuario.id, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (
+        control &&
+        (control.estado === 'web_activo' ||
+          control.titular === 'web' ||
+          control.sesionWebId !== null ||
+          control.estado === 'cesion_en_curso' ||
+          control.estado === 'devolucion_en_curso')
+      ) {
+        await control.update(
+          {
+            estado: 'recuperacion_pendiente',
+            titular: 'ninguno',
+            sesionWebId: null,
+            requiereConciliacion: true,
+            motivoBloqueo: 'recuperacion_contrasena',
+            version: Number(control.version) + 1,
+          },
+          { transaction },
+        );
+      }
       return 'exito';
     },
   );

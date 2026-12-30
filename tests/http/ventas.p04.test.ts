@@ -11,6 +11,7 @@ import {
   Cuota,
   Dispositivo,
   OperacionSync,
+  Producto,
   Sesion,
   Usuario,
   Venta,
@@ -99,7 +100,10 @@ const operacionVenta = (clienteId: string, cambios: Record<string, unknown> = {}
   },
 });
 
-async function push(identidad: Identidad, operacion: ReturnType<typeof operacionVenta>) {
+async function push(
+  identidad: Identidad,
+  operacion: ReturnType<typeof operacionVenta> | { id_operacion: string; tipo: string; entidad_id: string; creado_en: string; datos: Record<string, unknown> },
+) {
   return request(crearApp())
     .post('/api/v1/sync/push')
     .set('Authorization', auth(identidad.token))
@@ -470,5 +474,71 @@ describe('P-04 — RF-15, RF-17 y RF-18 por /sync', () => {
     expect(vistos.cuotas.map(({ id }) => id).sort()).toEqual((propia.datos.cuotas as Array<{ id: string }>).map(({ id }) => id).sort());
     expect(vistos.abonos.map(({ id }) => id)).toEqual([pagoPropioId]);
     expect(Object.values(vistos).flat().map(({ id }) => id)).not.toContain(extraña.entidad_id);
+  });
+
+  test('P0.4 / RF-21: venta sobre stock disponible registra stock_descontado real y su anulación no infla el inventario', async () => {
+    const identidad = await crearIdentidad();
+    const cliente = await crearCliente(identidad.usuarioId);
+    const producto = await Producto.create({
+      id: randomUUID(),
+      usuarioId: identidad.usuarioId,
+      nombre: 'Producto Stock P04',
+      precio: 2000,
+      stock: 2,
+      stockMinimo: 1,
+    });
+
+    const itemId = randomUUID();
+    const ventaOp = operacionVenta(cliente.id, {
+      items: [
+        {
+          id: itemId,
+          producto_id: producto.id,
+          concepto: 'Producto Stock P04',
+          cantidad: 5,
+          precio_unitario: 2000,
+        },
+      ],
+      cuotas: [
+        { id: randomUUID(), numero: 1, fecha_vencimiento: '2026-06-01', monto: 5000 },
+        { id: randomUUID(), numero: 2, fecha_vencimiento: '2026-07-01', monto: 5000 },
+      ],
+    });
+    expect(resultado(await push(identidad, ventaOp)).resultado).toBe('aceptada');
+
+    await producto.reload();
+    expect(Number(producto.stock)).toBe(0);
+    const itemDb = await VentaItem.findByPk(itemId);
+    expect(itemDb?.stockDescontado).toBe(2);
+
+    // Simula reposición de +10 antes de anular la venta
+    await producto.update({ stock: 10 });
+
+    const anularOp = {
+      id_operacion: randomUUID(),
+      tipo: 'venta.anular',
+      entidad_id: ventaOp.entidad_id,
+      creado_en: new Date().toISOString(),
+      datos: { motivo: 'Corrección de prueba P0.4' },
+    };
+    expect(resultado(await push(identidad, anularOp)).resultado).toBe('aceptada');
+
+    await producto.reload();
+    // Debe devolver solo 2 (lo descontado realmente), no 5 -> 10 + 2 = 12
+    expect(Number(producto.stock)).toBe(12);
+
+    // Segunda anulación (otro id_operacion) no vuelve a sumar stock
+    const reanularOp = {
+      id_operacion: randomUUID(),
+      tipo: 'venta.anular',
+      entidad_id: ventaOp.entidad_id,
+      creado_en: new Date().toISOString(),
+      datos: { motivo: 'Reintento' },
+    };
+    const resReanular = resultado(await push(identidad, reanularOp));
+    expect(resReanular.resultado).toBe('aceptada');
+    expect(resReanular.codigo).toBe('ya_anulada');
+    await producto.reload();
+    expect(Number(producto.stock)).toBe(12);
   });
 });

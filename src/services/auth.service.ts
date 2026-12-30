@@ -27,10 +27,12 @@ import { bloquearCorreo, obtenerAhoraSerializado } from '../utils/transacciones.
 import { crearHashComprobante, crearHmacCorreo } from '../utils/verificacionCorreo.js';
 import {
   crearTokenAcceso,
+  crearTokenRenovacionRotado,
   crearTokens,
   verificarTokenRenovacion,
   type ClaimsTokenAcceso,
 } from './tokens.service.js';
+import { registrarEventoAuditoriaSeguro } from './auditoria.service.js';
 
 const MAXIMO_INTENTOS = 5;
 const BLOQUEO_MILISEGUNDOS = 15 * 60 * 1000;
@@ -89,6 +91,8 @@ interface LoginResultado {
 interface RenovacionResultado {
   tokenAcceso: string;
   accesoExpiraEn: string;
+  tokenRenovacion: string;
+  renovacionExpiraEn: string;
 }
 
 interface PerfilSesionResultado {
@@ -270,6 +274,7 @@ export const autenticar = async (entrada: LoginEntrada): Promise<LoginResultado>
     await Sesion.create(
       {
         id: sesionId,
+        familiaId: sesionId,
         usuarioId: usuario.id,
         dispositivoId: dispositivoPreparado.dispositivo.id,
         hashTokenRenovacion: tokens.hashTokenRenovacion,
@@ -567,6 +572,7 @@ export const registrar = async (entrada: RegistroEntrada): Promise<LoginResultad
       await Sesion.create(
         {
           id: sesionId,
+          familiaId: sesionId,
           usuarioId,
           dispositivoId: entrada.dispositivoId,
           hashTokenRenovacion: tokens.hashTokenRenovacion,
@@ -635,8 +641,8 @@ export const renovarSesion = async (tokenRenovacion: string): Promise<Renovacion
   }
 
   const { usuarioId, sesionId, dispositivoId } = verificacion.claims;
-  return obtenerBaseDatos().transaction(async (transaction) => {
-    // RF-04 CA1: el mismo bloqueo serializa renovación y logout sobre el sid.
+  const resultadoTx = await obtenerBaseDatos().transaction(async (transaction) => {
+    // RF-04 CA1 + RFC 9700 §4.14: el bloqueo serializa rotación, reutilización y logout sobre el sid.
     const sesion = await Sesion.findByPk(sesionId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -654,9 +660,32 @@ export const renovarSesion = async (tokenRenovacion: string): Promise<Renovacion
       sesion.dispositivoId !== dispositivoId ||
       sesion.revocadaEn !== null ||
       dispositivo?.usuarioId !== usuarioId ||
-      dispositivo.revocadoEn !== null ||
-      !coincideHashToken(tokenRenovacion, sesion.hashTokenRenovacion)
+      dispositivo.revocadoEn !== null
     ) {
+      throw new ErrorAuth('sesion_revocada');
+    }
+
+    if (!coincideHashToken(tokenRenovacion, sesion.hashTokenRenovacion)) {
+      const esReutilizacionAnterior =
+        sesion.hashTokenAnterior !== null &&
+        coincideHashToken(tokenRenovacion, sesion.hashTokenAnterior);
+      if (esReutilizacionAnterior) {
+        // RFC 9700 §4.14: reutilización confirmada -> revocar toda la familia y confirmar la transacción.
+        await Sesion.update(
+          { revocadaEn: ahora, reutilizadoDetectadoEn: ahora },
+          {
+            where: { familiaId: sesion.familiaId, revocadaEn: null },
+            transaction,
+          },
+        );
+        return {
+          tipo: 'reutilizacion' as const,
+          familiaId: sesion.familiaId,
+          usuarioId,
+          sesionId,
+          dispositivoId,
+        };
+      }
       throw new ErrorAuth('sesion_revocada');
     }
 
@@ -664,19 +693,62 @@ export const renovarSesion = async (tokenRenovacion: string): Promise<Renovacion
       throw new ErrorAuth('token_vencido');
     }
 
-    const acceso = await crearTokenAcceso({
-      usuarioId,
-      rol: usuario.rol,
-      sesionId,
-      dispositivoId,
-      ahora,
-    });
+    const [acceso, rotado] = await Promise.all([
+      crearTokenAcceso({
+        usuarioId,
+        rol: usuario.rol,
+        sesionId,
+        dispositivoId,
+        ahora,
+      }),
+      crearTokenRenovacionRotado({
+        usuarioId,
+        sesionId,
+        dispositivoId,
+        ahora,
+        expiraEn: sesion.expiraEn,
+      }),
+    ]);
+
+    await sesion.update(
+      {
+        hashTokenAnterior: sesion.hashTokenRenovacion,
+        hashTokenRenovacion: rotado.hashTokenRenovacion,
+        rotadoEn: ahora,
+        ultimoUsoEn: ahora,
+      },
+      { transaction },
+    );
 
     return {
-      tokenAcceso: acceso.tokenAcceso,
-      accesoExpiraEn: acceso.accesoExpiraEn.toISOString(),
+      tipo: 'exito' as const,
+      datos: {
+        tokenAcceso: acceso.tokenAcceso,
+        accesoExpiraEn: acceso.accesoExpiraEn.toISOString(),
+        tokenRenovacion: rotado.tokenRenovacion,
+        renovacionExpiraEn: sesion.expiraEn.toISOString(),
+      },
     };
   });
+
+  if (resultadoTx.tipo === 'reutilizacion') {
+    await registrarEventoAuditoriaSeguro({
+      actorId: resultadoTx.usuarioId,
+      actorRol: 'MERCHANT',
+      accion: 'sesion.refresh.reutilizacion',
+      entidad: 'sesion',
+      entidadId: resultadoTx.sesionId,
+      resultado: 'bloqueado',
+      motivo: 'reutilizacion_token_renovacion',
+      metadatos: {
+        familiaId: resultadoTx.familiaId,
+        dispositivoId: resultadoTx.dispositivoId,
+      },
+    });
+    throw new ErrorAuth('sesion_revocada');
+  }
+
+  return resultadoTx.datos;
 };
 
 export const editarPerfil = async (
@@ -757,7 +829,7 @@ export const eliminarCuenta = async (
     return { correo: correoUsuario, clavesImagenes: claves };
   });
 
-  // Limpieza no bloqueante de imágenes del catálogo en Cloudflare R2 tras eliminar la cuenta.
+  // Limpieza con reintento (en eliminarObjetoR2) de imágenes en Cloudflare R2 tras eliminar la cuenta.
   if (clavesImagenes.length > 0) {
     void Promise.all(clavesImagenes.map((clave) => eliminarObjetoR2(clave))).catch(() => undefined);
   }
@@ -865,6 +937,7 @@ export const autenticarConGoogle = async (
     await Sesion.create(
       {
         id: sesionId,
+        familiaId: sesionId,
         usuarioId: usuario.id,
         dispositivoId: dispositivoPreparado.dispositivo.id,
         hashTokenRenovacion: tokens.hashTokenRenovacion,

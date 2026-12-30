@@ -1,9 +1,17 @@
 import type { Sequelize } from 'sequelize';
 
+import { inicializarAdminCodigoRecuperacion } from './adminCodigoRecuperacion.model.js';
+import { inicializarAdminDesafio2fa } from './adminDesafio2fa.model.js';
+import { inicializarAdminTotp } from './adminTotp.model.js';
+import { inicializarAuditoriaEvento } from './auditoriaEvento.model.js';
 import { inicializarCodigoRecuperacion } from './codigoRecuperacion.model.js';
 import { inicializarConfigRecordatorio } from './configRecordatorio.model.js';
 import { inicializarContextoAuthWeb } from './contextoAuthWeb.model.js';
 import { inicializarCliente } from './cliente.model.js';
+import { inicializarConciliacionControl } from './conciliacionControl.model.js';
+import { inicializarConciliacionMovimiento } from './conciliacionMovimiento.model.js';
+import { inicializarControlOperacion } from './controlOperacion.model.js';
+import { inicializarControlSolicitud } from './controlSolicitud.model.js';
 import { inicializarCuentaCobro } from './cuentaCobro.model.js';
 import { inicializarDispositivo } from './dispositivo.model.js';
 import { inicializarIntentoAutenticacion } from './intentoAutenticacion.model.js';
@@ -44,12 +52,29 @@ export const inicializarModelos = (sequelize: Sequelize): void => {
   inicializarContextoAuthWeb(sequelize);
   inicializarSesionWeb(sequelize);
   inicializarSolicitudMejora(sequelize);
+  inicializarControlOperacion(sequelize);
+  inicializarControlSolicitud(sequelize);
+  inicializarConciliacionControl(sequelize);
+  inicializarConciliacionMovimiento(sequelize);
+  inicializarAdminTotp(sequelize);
+  inicializarAdminCodigoRecuperacion(sequelize);
+  inicializarAdminDesafio2fa(sequelize);
+  inicializarAuditoriaEvento(sequelize);
 };
+
+export { AdminCodigoRecuperacion } from './adminCodigoRecuperacion.model.js';
+export { AdminDesafio2fa } from './adminDesafio2fa.model.js';
+export { AdminTotp } from './adminTotp.model.js';
+export { AuditoriaEvento } from './auditoriaEvento.model.js';
 
 export { CodigoRecuperacion } from './codigoRecuperacion.model.js';
 export { ConfigRecordatorio } from './configRecordatorio.model.js';
 export { ContextoAuthWeb } from './contextoAuthWeb.model.js';
 export { Cliente } from './cliente.model.js';
+export { ConciliacionControl } from './conciliacionControl.model.js';
+export { ConciliacionMovimiento } from './conciliacionMovimiento.model.js';
+export { ControlOperacion } from './controlOperacion.model.js';
+export { ControlSolicitud } from './controlSolicitud.model.js';
 export { CuentaCobro } from './cuentaCobro.model.js';
 export { Dispositivo } from './dispositivo.model.js';
 export { IntentoAutenticacion } from './intentoAutenticacion.model.js';

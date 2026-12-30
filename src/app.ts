@@ -9,6 +9,7 @@ import { crearAdminRouter } from './routes/admin.routes.js';
 import { crearAbonosRouter } from './routes/abonos.routes.js';
 import { crearAuthRouter } from './routes/auth.routes.js';
 import { crearClientesRouter } from './routes/clientes.routes.js';
+import { crearControlOperacionesRouter } from './routes/controlOperaciones.routes.js';
 import { crearConfigRecordatoriosRouter } from './routes/configRecordatorios.routes.js';
 import { crearCuentasCobroRouter } from './routes/cuentasCobro.routes.js';
 import { crearCuotasRouter } from './routes/cuotas.routes.js';
@@ -68,6 +69,7 @@ export const crearApp = (): express.Express => {
   app.use('/api/v1/auth', crearAuthRouter());
   app.use('/api/v1/web/auth', crearWebAuthRouter());
   app.use('/api/v1/web/comercio', crearWebComercioRouter());
+  app.use('/api/v1/control', crearControlOperacionesRouter());
   app.use('/api/v1/admin', crearAdminRouter());
   app.use('/api/v1/clientes', crearClientesRouter());
   app.use('/api/v1/cuentas-cobro', crearCuentasCobroRouter());

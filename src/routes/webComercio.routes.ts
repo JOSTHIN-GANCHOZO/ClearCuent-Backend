@@ -1,6 +1,7 @@
 import { Router } from 'express';
 
 import {
+  anularAbonoComercio,
   crearClienteComercio,
   crearEgresoComercio,
   listarClientesComercio,
@@ -24,6 +25,7 @@ export const crearWebComercioRouter = (): Router => {
   router.post('/clientes', crearClienteComercio);
   router.get('/ventas', listarVentasComercio);
   router.get('/ventas/:id', obtenerDetalleVentaComercio);
+  router.post('/abonos/:id/anular', anularAbonoComercio);
   router.get('/egresos', listarEgresosComercio);
   router.post('/egresos', crearEgresoComercio);
 
