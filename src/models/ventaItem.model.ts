@@ -8,6 +8,7 @@ export class VentaItem extends Model {
   declare concepto: string;
   declare cantidad: number;
   declare precioUnitario: number;
+  declare stockDescontado: number | null;
   declare creadoEn: Date;
   declare actualizadoEn: Date;
 }
@@ -20,6 +21,7 @@ export const inicializarVentaItem = (sequelize: Sequelize): typeof VentaItem => 
     concepto: { type: DataTypes.STRING(160), allowNull: false },
     cantidad: { type: DataTypes.INTEGER, allowNull: false },
     precioUnitario: { type: DataTypes.BIGINT, allowNull: false, field: 'precio_unitario' },
+    stockDescontado: { type: DataTypes.INTEGER, allowNull: true, field: 'stock_descontado' },
     creadoEn: { type: DataTypes.DATE, allowNull: false, field: 'creado_en' },
     actualizadoEn: { type: DataTypes.DATE, allowNull: false, field: 'actualizado_en' },
   }, { sequelize, tableName: 'venta_items', modelName: 'VentaItem', timestamps: true, createdAt: 'creadoEn', updatedAt: 'actualizadoEn' });

@@ -9,6 +9,7 @@ export interface OperacionSyncAtributos {
   fechaRecibida: Date;
   resultado: 'aceptada' | 'rechazada';
   respuesta: object;
+  payloadHash: string;
 }
 
 export type OperacionSyncCreacion = Optional<OperacionSyncAtributos, 'fechaRecibida'>;
@@ -22,6 +23,7 @@ export class OperacionSync extends Model<OperacionSyncAtributos, OperacionSyncCr
   declare fechaRecibida: Date;
   declare resultado: 'aceptada' | 'rechazada';
   declare respuesta: object;
+  declare payloadHash: string;
 }
 
 export const inicializarOperacionSync = (sequelize: Sequelize): typeof OperacionSync => {
@@ -35,6 +37,7 @@ export const inicializarOperacionSync = (sequelize: Sequelize): typeof Operacion
       fechaRecibida: { type: DataTypes.DATE, allowNull: false, field: 'fecha_recibida' },
       resultado: { type: DataTypes.STRING(9), allowNull: false },
       respuesta: { type: DataTypes.JSONB, allowNull: false },
+      payloadHash: { type: DataTypes.STRING(64), allowNull: false, field: 'payload_hash' },
     },
     {
       sequelize,
