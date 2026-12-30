@@ -7,6 +7,7 @@ import request from 'supertest';
 import { crearApp } from '../../src/app.js';
 import { obtenerBaseDatos } from '../../src/config/baseDatos.js';
 import { actualizarVencimientos } from '../../src/jobs/actualizarVencimientos.job.js';
+import { calcularPayloadHash } from '../../src/services/sync.service.js';
 import {
   Abono,
   AbonoCuota,
@@ -337,6 +338,7 @@ describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
       idOperacion: venta.id_operacion, usuarioId: identidad.usuarioId,
       dispositivoId: identidad.dispositivoId, tipo: venta.tipo, entidadId: venta.entidad_id,
       fechaRecibida: new Date(), resultado: 'rechazada', respuesta: original,
+      payloadHash: calcularPayloadHash(venta),
     });
     await Cliente.create({
       id: clienteId, usuarioId: identidad.usuarioId, nombre: 'Prueba', telefono: '+593991234567',
@@ -531,5 +533,100 @@ describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
     expect(cuotas.every((cuota) => Number(cuota.montoPagado) <= Number(cuota.monto))).toBe(true);
     const aplicaciones = await AbonoCuota.findAll({ where: { ventaId: venta.entidad_id } });
     expect(aplicaciones.reduce((suma, aplicacion) => suma + Number(aplicacion.montoAplicado), 0)).toBe(5000);
+  });
+
+  test('P0.3 / RF-49: mismo id_operacion con mismo contenido devuelve duplicada; con distinto contenido devuelve conflicto_idempotencia sin bloquear el lote', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abonoOriginal = operacionAbono(venta.entidad_id, 2000);
+
+    const primero = resultados(await push(identidad, [abonoOriginal]));
+    expect(primero[0]?.resultado).toBe('aceptada');
+
+    const reintentoMismoContenido = {
+      ...abonoOriginal,
+      datos: Object.fromEntries(Object.entries(abonoOriginal.datos).reverse()),
+    };
+    const segundo = resultados(await push(identidad, [reintentoMismoContenido]));
+    expect(segundo[0]?.resultado).toBe('duplicada');
+    expect(segundo[0]?.resultado_original).toBe('aceptada');
+
+    const conflicto = {
+      ...abonoOriginal,
+      entidad_id: randomUUID(),
+      datos: { ...abonoOriginal.datos, monto: 5000 },
+    };
+    const abonoValidoEnLote = operacionAbono(venta.entidad_id, 1000);
+    const tercero = resultados(await push(identidad, [conflicto, abonoValidoEnLote]));
+    expect(tercero[0]?.resultado).toBe('rechazada');
+    expect(tercero[0]?.codigo).toBe('conflicto_idempotencia');
+    expect(tercero[1]?.resultado).toBe('aceptada');
+
+    const totalAbonado = await Abono.sum('monto', {
+      where: { ventaId: venta.entidad_id, estado: 'vigente', tipo: 'abono' },
+    });
+    expect(Number(totalAbonado)).toBe(3000);
+  });
+
+  test('P0.3: operaciones_sync persiste payload_hash obligatorio (SHA-256) en operaciones aceptadas y rechazadas', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad);
+    const abono = operacionAbono(venta.entidad_id, 1500);
+    expect(resultados(await push(identidad, [abono]))[0]?.resultado).toBe('aceptada');
+
+    const registro = await OperacionSync.findByPk(abono.id_operacion);
+    expect(registro?.payloadHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('A4 (backend PostgreSQL): abono $20 sobre deuda $100 con respuesta perdida y reintento mantiene 1 abono y saldo $80', async () => {
+    const identidad = await crearIdentidad();
+    const venta = await prepararVenta(identidad); // deuda pendiente de 10000 - 5000 = 5000? Verificar: 2 cuotas de 5000 -> total deuda 10000 si sin pago inicial, o usamos abono de 2000 sobre deuda de 10000:
+    const cliente = await Cliente.create({
+      id: randomUUID(),
+      usuarioId: identidad.usuarioId,
+      nombre: 'Cliente A4',
+      telefono: '+593991234568',
+    });
+    const venta100Id = randomUUID();
+    const cuota1Id = randomUUID();
+    const cuota2Id = randomUUID();
+    const venta100Op = {
+      id_operacion: randomUUID(),
+      tipo: 'venta.crear' as const,
+      entidad_id: venta100Id,
+      creado_en: '2026-12-01T10:00:00.000Z',
+      datos: {
+        modalidad: 'credito' as const,
+        fecha: '2026-12-01',
+        cliente_id: cliente.id,
+        items: [{ id: randomUUID(), concepto: 'Mercadería', cantidad: 1, precio_unitario: 10000 }],
+        total: 10000,
+        numero_cuotas: 2,
+        frecuencia: 'mensual' as const,
+        fecha_primera_cuota: '2027-01-01',
+        cuotas: [
+          { id: cuota1Id, numero: 1, fecha_vencimiento: '2027-01-01', monto: 5000 },
+          { id: cuota2Id, numero: 2, fecha_vencimiento: '2027-02-01', monto: 5000 },
+        ],
+      },
+    };
+    expect(resultados(await push(identidad, [venta100Op]))[0]?.resultado).toBe('aceptada');
+    expect(venta.entidad_id).toBeDefined();
+
+    const abonoOp = operacionAbono(venta100Id, 2000);
+    // 1er envío: servidor confirma en PostgreSQL (simulamos que el móvil pierde la respuesta)
+    const r1 = resultados(await push(identidad, [abonoOp]))[0];
+    expect(r1?.resultado).toBe('aceptada');
+    expect(await Abono.count({ where: { ventaId: venta100Id, estado: 'vigente' } })).toBe(1);
+
+    // 2do envío (reintento con mismo id_operacion y contenido): devuelve duplicada + aceptada sin duplicar efecto
+    const r2 = resultados(await push(identidad, [abonoOp]))[0];
+    expect(r2?.resultado).toBe('duplicada');
+    expect(r2?.resultado_original).toBe('aceptada');
+    expect(await Abono.count({ where: { ventaId: venta100Id, estado: 'vigente' } })).toBe(1);
+
+    const cuotasDb = await Cuota.findAll({ where: { ventaId: venta100Id } });
+    const saldoRestante = cuotasDb.reduce((sum, c) => sum + (Number(c.monto) - Number(c.montoPagado)), 0);
+    expect(saldoRestante).toBe(8000);
   });
 });

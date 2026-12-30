@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import argon2 from 'argon2';
+import * as OTPAuth from 'otpauth';
 import request from 'supertest';
 
 import { crearApp } from '../../src/app.js';
@@ -58,6 +59,28 @@ const iniciarSesionWeb = async (
     .set('x-csrf-token', csrf)
     .send({ correo, contrasena: CONTRASENA });
   expect(loginRes.status).toBe(200);
+  const bodyLogin = loginRes.body as {
+    requiere2fa?: boolean;
+    desafioToken?: string;
+  };
+  if (bodyLogin.requiere2fa && bodyLogin.desafioToken) {
+    const prep = await agent
+      .post('/api/v1/web/auth/admin/2fa/preparar')
+      .send({ desafioToken: bodyLogin.desafioToken });
+    const secreto = (prep.body as { secretoManual: string }).secretoManual;
+    const codigoTotp = new OTPAuth.TOTP({
+      issuer: 'ClearCuent Admin',
+      label: correo,
+      algorithm: 'SHA1',
+      digits: 6,
+      period: 30,
+      secret: OTPAuth.Secret.fromBase32(secreto),
+    }).generate();
+    const conf = await agent
+      .post('/api/v1/web/auth/admin/2fa/confirmar')
+      .send({ desafioToken: bodyLogin.desafioToken, codigoTotp });
+    expect(conf.status).toBe(200);
+  }
   const sesionRes = await agent.get('/api/v1/web/auth/sesion');
   const csrfSesion =
     (sesionRes.body as { tokenCsrf?: string }).tokenCsrf ??
@@ -164,13 +187,16 @@ describe('Bloque B HTTP — /admin/piloto, /web/comercio/clientes/:id y /web/aut
       cuentasPruebaExcluidas: number;
       totalComerciantesValidos: number;
       primeraVenta: { conVenta: number; total: number; porcentaje: number };
-      retencionD30: { dia: number; sinDatosSuficientes: boolean };
+      retencionD30: { dia: number; elegibles: number; retenidos: number; sinDatosSuficientes: boolean };
     };
     expect(bodyPiloto.cuentasPruebaExcluidas).toBeGreaterThanOrEqual(1);
     expect(bodyPiloto.totalComerciantesValidos).toBeGreaterThanOrEqual(1);
     expect(bodyPiloto.primeraVenta.conVenta).toBeGreaterThanOrEqual(1);
     expect(bodyPiloto.primeraVenta.total).toBe(bodyPiloto.totalComerciantesValidos);
-    expect(bodyPiloto.retencionD30).toMatchObject({ dia: 30, sinDatosSuficientes: true });
+    expect(bodyPiloto.retencionD30).toMatchObject({
+      dia: 30,
+      sinDatosSuficientes: bodyPiloto.retencionD30.elegibles === 0,
+    });
     expect(resAdmin.body).toHaveProperty('activos7d');
     expect(resAdmin.body).toHaveProperty('activos30d');
     expect(resAdmin.body).toHaveProperty('retencionD7');

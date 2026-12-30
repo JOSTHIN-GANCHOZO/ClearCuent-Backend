@@ -62,4 +62,27 @@ describe('T-03 — Métricas agregadas del piloto para ADMIN', () => {
       sinDatosSuficientes: false,
     });
   });
+
+  test('P0 / RF-60: retencionD30 con fecha fija calcula cohorte elegible positiva conocida', () => {
+    const ahora = new Date('2026-12-30T15:00:00.000Z');
+    const hace40Dias = new Date('2026-11-20T15:00:00.000Z');
+    const hace10Dias = new Date('2026-12-20T15:00:00.000Z');
+    const res = calcularMetricasPiloto(
+      [
+        { id: 'c1', esCuentaPrueba: false, creadoEn: hace40Dias },
+        { id: 'c2', esCuentaPrueba: false, creadoEn: hace40Dias },
+        { id: 'c3', esCuentaPrueba: false, creadoEn: hace10Dias },
+      ],
+      [{ usuarioId: 'c1', fecha: '2026-12-20', esVenta: true }],
+      ahora,
+    );
+
+    expect(res.retencionD30).toEqual({
+      dia: 30,
+      elegibles: 2,
+      activos: 1,
+      porcentaje: 50,
+      sinDatosSuficientes: false,
+    });
+  });
 });

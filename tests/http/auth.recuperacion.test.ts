@@ -9,9 +9,11 @@ import { obtenerBaseDatos } from '../../src/config/baseDatos.js';
 import { limpiarCodigosRecuperacion } from '../../src/jobs/limpiezaCodigosRecuperacion.job.js';
 import {
   CodigoRecuperacion,
+  ControlOperacion,
   Dispositivo,
   IntentoAutenticacion,
   Sesion,
+  SesionWeb,
   Usuario,
 } from '../../src/models/index.js';
 import {
@@ -627,5 +629,124 @@ describe('POST /api/v1/auth/recuperacion — RF-03 CA1-CA4', () => {
     await limpiarCodigosRecuperacion();
 
     expect(await CodigoRecuperacion.findByPk(registro.id)).toBeNull();
+  });
+
+  test('P0.2 / RF-03: restablecer contraseña revoca SesionWeb activas y bloquea C-01 si web_activo sin afectar otra cuenta', async () => {
+    const correo = nuevoCorreo();
+    const correoAjeno = nuevoCorreo();
+    const usuario = await crearUsuario(correo);
+    const usuarioAjeno = await crearUsuario(correoAjeno);
+    const ahora = new Date();
+    const expira = new Date(Date.now() + 30 * 60 * 1000);
+
+    const sesionWeb1 = await SesionWeb.create({
+      id: randomUUID(),
+      usuarioId: usuario.id,
+      rol: 'MERCHANT',
+      hashVerificador: 'a'.repeat(64),
+      hashCsrf: 'b'.repeat(64),
+      creadoEn: ahora,
+      expiraEn: expira,
+    });
+    const sesionWeb2 = await SesionWeb.create({
+      id: randomUUID(),
+      usuarioId: usuario.id,
+      rol: 'MERCHANT',
+      hashVerificador: 'c'.repeat(64),
+      hashCsrf: 'd'.repeat(64),
+      creadoEn: ahora,
+      expiraEn: expira,
+    });
+    const sesionWebAjena = await SesionWeb.create({
+      id: randomUUID(),
+      usuarioId: usuarioAjeno.id,
+      rol: 'MERCHANT',
+      hashVerificador: 'e'.repeat(64),
+      hashCsrf: 'f'.repeat(64),
+      creadoEn: ahora,
+      expiraEn: expira,
+    });
+
+    await ControlOperacion.create({
+      usuarioId: usuario.id,
+      estado: 'web_activo',
+      titular: 'web',
+      version: 3,
+      sesionWebId: sesionWeb1.id,
+      requiereConciliacion: false,
+      movilCompatible: true,
+    });
+    await ControlOperacion.create({
+      usuarioId: usuarioAjeno.id,
+      estado: 'web_activo',
+      titular: 'web',
+      version: 2,
+      sesionWebId: sesionWebAjena.id,
+      requiereConciliacion: false,
+      movilCompatible: true,
+    });
+
+    expect((await solicitar(correo)).status).toBe(202);
+    const conf = await confirmar(correo, codigoEnviado());
+    expect(conf.status).toBe(200);
+    const { comprobanteRecuperacion } = (
+      conf.body as { datos: { comprobanteRecuperacion: string } }
+    ).datos;
+
+    const resp = await restablecer(comprobanteRecuperacion);
+    expect(resp.status).toBe(204);
+
+    await sesionWeb1.reload();
+    await sesionWeb2.reload();
+    await sesionWebAjena.reload();
+    expect(sesionWeb1.revocadoEn).not.toBeNull();
+    expect(sesionWeb1.motivoRevocacion).toBe('recuperacion_contrasena');
+    expect(sesionWeb2.revocadoEn).not.toBeNull();
+    expect(sesionWebAjena.revocadoEn).toBeNull();
+
+    const control = await ControlOperacion.findByPk(usuario.id);
+    expect(control?.estado).toBe('recuperacion_pendiente');
+    expect(control?.titular).toBe('ninguno');
+    expect(control?.sesionWebId).toBeNull();
+    expect(control?.requiereConciliacion).toBe(true);
+    expect(control?.motivoBloqueo).toBe('recuperacion_contrasena');
+    expect(Number(control?.version)).toBe(4);
+
+    const controlAjeno = await ControlOperacion.findByPk(usuarioAjeno.id);
+    expect(controlAjeno?.estado).toBe('web_activo');
+    expect(controlAjeno?.sesionWebId).toBe(sesionWebAjena.id);
+  });
+
+  test('P0.2 / RF-01 CA3: /web/auth/contrasena rechaza contraseña sin símbolo o menor a 10 caracteres', async () => {
+    const correo = nuevoCorreo();
+    const usuario = await crearUsuario(correo);
+    const app = crearApp();
+    const agent = request.agent(app);
+
+    const csrfRes = await agent.get('/api/v1/web/auth/csrf');
+    expect(csrfRes.status).toBe(200);
+    const csrfToken = (csrfRes.body as { tokenCsrf: string }).tokenCsrf;
+
+    const loginRes = await agent
+      .post('/api/v1/web/auth/login')
+      .set('x-csrf-token', csrfToken)
+      .send({ correo, contrasena: CONTRASENA_ANTERIOR });
+    expect(loginRes.status).toBe(200);
+    const sesionRes = await agent.get('/api/v1/web/auth/sesion');
+    const authCsrf = (sesionRes.body as { tokenCsrf?: string }).tokenCsrf ?? csrfToken;
+
+    const debil = await agent
+      .post('/api/v1/web/auth/contrasena')
+      .set('x-csrf-token', authCsrf)
+      .send({ contrasenaActual: CONTRASENA_ANTERIOR, contrasenaNueva: 'Clave1234' });
+    expect(debil.status).toBe(400);
+
+    const valida = await agent
+      .post('/api/v1/web/auth/contrasena')
+      .set('x-csrf-token', authCsrf)
+      .send({ contrasenaActual: CONTRASENA_ANTERIOR, contrasenaNueva: CONTRASENA_NUEVA });
+    expect(valida.status).toBe(200);
+    await usuario.reload();
+    expect(await argon2.verify(usuario.hashContrasena ?? '', CONTRASENA_NUEVA)).toBe(true);
   });
 });

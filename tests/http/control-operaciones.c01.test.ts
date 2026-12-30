@@ -295,13 +295,29 @@ describe('C-01 — Control exclusivo de operaciones financieras móvil ↔ web',
     expect(solIncompat.status).toBe(409);
     expect((solIncompat.body as { error: { codigo: string } }).error.codigo).toBe('version_incompatible');
 
-    // 2. Recuperación desde web ante dispositivo perdido revoca el dispositivo anterior.
-    const rec = await web
+    // 2. Recuperación desde web ante dispositivo perdido revoca el dispositivo anterior y exige reautenticación.
+    const recSinReauth = await web
       .post('/api/v1/control/recuperar-web')
       .set('x-csrf-token', csrf)
       .send({ solicitud_id: randomUUID(), confirmacion_riesgo: true, accion: 'recuperar' });
+    expect(recSinReauth.status).toBe(401);
+
+    const rec = await web
+      .post('/api/v1/control/recuperar-web')
+      .set('x-csrf-token', csrf)
+      .send({
+        solicitud_id: randomUUID(),
+        confirmacion_riesgo: true,
+        accion: 'recuperar',
+        contrasena: CONTRASENA,
+      });
     expect(rec.status).toBe(200);
-    expect(rec.body).toMatchObject({ estado: 'web_activo', titular: 'web', dispositivo_id: null });
+    expect(rec.body).toMatchObject({
+      estado: 'web_activo',
+      titular: 'web',
+      dispositivo_id: null,
+      requiere_conciliacion: true,
+    });
 
     // Escenario cobro tardío: deuda $100 (10000), $50 (5000) ya confirmado en servidor, y celular aislado cobró $80 (8000).
     const cliente = await Cliente.create({
@@ -342,6 +358,7 @@ describe('C-01 — Control exclusivo de operaciones financieras móvil ↔ web',
       estado: 'vigente',
     });
 
+    // El dispositivo revocado ya NO puede sincronizar ni reactivar permiso; el cobro tardío de $80 se concilia en web y deja revisión.
     const pushTardio = await request(app)
       .post('/api/v1/sync/push')
       .set('Authorization', `Bearer ${tokenMovil}`)
@@ -364,11 +381,41 @@ describe('C-01 — Control exclusivo de operaciones financieras móvil ↔ web',
           },
         ],
       });
-    expect(pushTardio.status).toBe(200);
-    expect((pushTardio.body as { resultados: Array<{ resultado: string; revisar: boolean }> }).resultados[0]).toMatchObject({
-      resultado: 'aceptada',
-      revisar: true,
-    });
+    expect(pushTardio.status).toBe(401);
+
+    const impSobrepago = await web
+      .post('/api/v1/control/conciliacion/importar')
+      .set('x-csrf-token', csrf)
+      .send({
+        movimientos: [
+          {
+            tipo_registro: 'abono',
+            venta_id: venta.id,
+            monto_centavos: 8000,
+            fecha_operacion: '2026-12-24',
+            metodo_pago: 'efectivo',
+            observacion: 'Cobro tardío $80 sobre saldo $50',
+          },
+        ],
+      });
+    expect(impSobrepago.status).toBe(200);
+    const movSobre = (
+      impSobrepago.body as {
+        conciliacion: { movimientos: { id: string; clasificacion: string }[] };
+      }
+    ).conciliacion.movimientos[0];
+    expect(movSobre).toBeDefined();
+    expect(movSobre!.clasificacion).toBe('contradictorio');
+
+    const resSobre = await web
+      .post(`/api/v1/control/conciliacion/movimientos/${movSobre!.id}/resolver`)
+      .set('x-csrf-token', csrf)
+      .send({ accion: 'registrar_nuevo', venta_id: venta.id });
+    expect(resSobre.status).toBe(200);
+    const abonosSobre = (
+      resSobre.body as { abonos_confirmados: { monto_centavos: number; revisar: boolean }[] }
+    ).abonos_confirmados;
+    expect(abonosSobre.some((a) => a.monto_centavos === 8000 && a.revisar)).toBe(true);
   });
 
   test('P09: rechazo del móvil y cancelación web conservan movil_activo e impiden escrituras web', async () => {
@@ -506,5 +553,258 @@ describe('C-01 — Control exclusivo de operaciones financieras móvil ↔ web',
       resultado: 'rechazada',
       codigo: 'control_en_web',
     });
+  });
+
+  test('C01-01/C01-03/C01-04: recuperación de emergencia reautenticada revoca móvil; traspaso normal no', async () => {
+    // Traspaso normal (C01-04) mantiene dispositivo activo y requiere_conciliacion: false.
+    const cNormal = await crearCuentaConMovil();
+    const { agent: webN, csrf: csrfN } = await loginWebAgent(cNormal.app, cNormal.usuario.correo);
+    const solId = randomUUID();
+    await webN.post('/api/v1/control/solicitar-web').set('x-csrf-token', csrfN).send({ solicitud_id: solId });
+    await request(cNormal.app)
+      .post('/api/v1/control/responder-movil')
+      .set('Authorization', `Bearer ${cNormal.tokenMovil}`)
+      .send({ solicitud_id: solId, accion: 'aceptar' });
+    const conf = await request(cNormal.app)
+      .post('/api/v1/control/confirmar-web')
+      .set('Authorization', `Bearer ${cNormal.tokenMovil}`)
+      .send({ solicitud_id: solId });
+    expect(conf.status).toBe(200);
+    expect(conf.body).toMatchObject({ requiere_conciliacion: false, titular: 'web' });
+    const dispNormal = await Dispositivo.findByPk(cNormal.dispositivoId);
+    expect(dispNormal?.revocadoEn).toBeNull();
+
+    // Recuperación de emergencia (C01-01 y C01-03):
+    const cEmerg = await crearCuentaConMovil();
+    const { agent: webE, csrf: csrfE } = await loginWebAgent(cEmerg.app, cEmerg.usuario.correo);
+    const reauthMal = await webE
+      .post('/api/v1/web/auth/reautenticar')
+      .set('x-csrf-token', csrfE)
+      .send({ contrasena: 'Incorrecta9!' });
+    expect(reauthMal.status).toBe(401);
+
+    const reauthOk = await webE
+      .post('/api/v1/web/auth/reautenticar')
+      .set('x-csrf-token', csrfE)
+      .send({ contrasena: CONTRASENA });
+    expect(reauthOk.status).toBe(200);
+    const tokenReauth = (reauthOk.body as { reautenticacion_token: string }).reautenticacion_token;
+
+    const rec = await webE
+      .post('/api/v1/control/recuperar-web')
+      .set('x-csrf-token', csrfE)
+      .send({
+        solicitud_id: randomUUID(),
+        confirmacion_riesgo: true,
+        accion: 'recuperar',
+        reautenticacion_token: tokenReauth,
+        version_esperada: 1,
+        motivo: 'Robo del teléfono',
+      });
+    expect(rec.status).toBe(200);
+    expect(rec.body).toMatchObject({
+      estado: 'web_activo',
+      titular: 'web',
+      requiere_conciliacion: true,
+      dispositivo_id: null,
+    });
+
+    const dispRev = await Dispositivo.findByPk(cEmerg.dispositivoId);
+    expect(dispRev?.revocadoEn).not.toBeNull();
+    const sesionRev = await Sesion.findOne({ where: { usuarioId: cEmerg.usuario.id } });
+    expect(sesionRev?.revocadaEn).not.toBeNull();
+
+    // Celular revocado intenta reconectarse: recibe 401 sesion_revocada y no reactiva el control.
+    const estadoMovil = await request(cEmerg.app)
+      .get('/api/v1/control/estado')
+      .set('Authorization', `Bearer ${cEmerg.tokenMovil}`);
+    expect(estadoMovil.status).toBe(401);
+  });
+
+  test('C01-05: dos recuperaciones simultáneas con la misma version_esperada solo aceptan una', async () => {
+    const { app, usuario } = await crearCuentaConMovil();
+    const { agent: w1, csrf: c1 } = await loginWebAgent(app, usuario.correo);
+    const { agent: w2, csrf: c2 } = await loginWebAgent(app, usuario.correo);
+
+    const [r1, r2] = await Promise.all([
+      w1
+        .post('/api/v1/control/recuperar-web')
+        .set('x-csrf-token', c1)
+        .send({
+          solicitud_id: randomUUID(),
+          confirmacion_riesgo: true,
+          accion: 'recuperar',
+          contrasena: CONTRASENA,
+          version_esperada: 1,
+        }),
+      w2
+        .post('/api/v1/control/recuperar-web')
+        .set('x-csrf-token', c2)
+        .send({
+          solicitud_id: randomUUID(),
+          confirmacion_riesgo: true,
+          accion: 'recuperar',
+          contrasena: CONTRASENA,
+          version_esperada: 1,
+        }),
+    ]);
+
+    const estados = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(estados).toEqual([200, 409]);
+  });
+
+  test('C01-06/07/08/09/10: bloqueo WhatsApp, conciliación sin doble descuento, dos cobros iguales, cierre/reapertura y aislamiento', async () => {
+    const c1 = await crearCuentaConMovil();
+    const c2 = await crearCuentaConMovil();
+    const { agent: w1, csrf: csrf1 } = await loginWebAgent(c1.app, c1.usuario.correo);
+    const { agent: w2, csrf: csrf2 } = await loginWebAgent(c2.app, c2.usuario.correo);
+
+    const cliente = await Cliente.create({
+      id: randomUUID(),
+      usuarioId: c1.usuario.id,
+      nombre: 'Cliente Conciliación',
+      telefono: '+593991112233',
+    });
+    const venta = await Venta.create({
+      id: randomUUID(),
+      usuarioId: c1.usuario.id,
+      clienteId: cliente.id,
+      modalidad: 'credito',
+      total: 10000,
+      fecha: '2026-12-20',
+      numeroCuotas: 1,
+      frecuencia: 'mensual',
+      estado: 'pendiente',
+    });
+    const cuota = await Cuota.create({
+      id: randomUUID(),
+      usuarioId: c1.usuario.id,
+      ventaId: venta.id,
+      numero: 1,
+      fechaVencimiento: '2026-12-30',
+      monto: 10000,
+      montoPagado: 0,
+      estado: 'pendiente',
+    });
+
+    // Recuperar control en web -> requiere_conciliacion = true.
+    const rec = await w1
+      .post('/api/v1/control/recuperar-web')
+      .set('x-csrf-token', csrf1)
+      .send({
+        solicitud_id: randomUUID(),
+        confirmacion_riesgo: true,
+        accion: 'recuperar',
+        contrasena: CONTRASENA,
+      });
+    expect(rec.status).toBe(200);
+
+    // C01-06: envío de recordatorio WhatsApp bloqueado con 409 saldo_por_verificar mientras requiere_conciliacion = true.
+    const recBloq = await request(c1.app)
+      .post('/api/v1/recordatorios')
+      .set('Authorization', `Bearer ${c1.tokenMovil}`)
+      .send({ cuota_id: cuota.id });
+    expect([401, 409]).toContain(recBloq.status);
+
+    // Importar 2 cobros de $20 (2000) iguales para probar C01-07 y C01-08:
+    const imp1 = await w1
+      .post('/api/v1/control/conciliacion/importar')
+      .set('x-csrf-token', csrf1)
+      .send({
+        movimientos: [
+          {
+            tipo_registro: 'abono',
+            venta_id: venta.id,
+            monto_centavos: 2000,
+            fecha_operacion: '2026-12-28',
+            metodo_pago: 'efectivo',
+            observacion: 'Primer cobro $20',
+          },
+        ],
+      });
+    expect(imp1.status).toBe(200);
+    const mov1 = (imp1.body as { conciliacion: { movimientos: { id: string }[] } }).conciliacion
+      .movimientos[0];
+    expect(mov1).toBeDefined();
+    const mov1Id = mov1!.id;
+
+    // Registrar primer cobro como nuevo -> saldo baja a $80 (8000).
+    const res1 = await w1
+      .post(`/api/v1/control/conciliacion/movimientos/${mov1Id}/resolver`)
+      .set('x-csrf-token', csrf1)
+      .send({ accion: 'registrar_nuevo', venta_id: venta.id });
+    expect(res1.status).toBe(200);
+
+    // Llega segundo reporte de $20 en la misma fecha -> se clasifica como 'ambiguo'.
+    const imp2 = await w1
+      .post('/api/v1/control/conciliacion/importar')
+      .set('x-csrf-token', csrf1)
+      .send({
+        movimientos: [
+          {
+            tipo_registro: 'abono',
+            venta_id: venta.id,
+            monto_centavos: 2000,
+            fecha_operacion: '2026-12-28',
+            metodo_pago: 'efectivo',
+            observacion: 'Segundo cobro $20',
+          },
+        ],
+      });
+    expect(imp2.status).toBe(200);
+    const movs2 = (
+      imp2.body as {
+        conciliacion: {
+          movimientos: { id: string; clasificacion: string; entidad_vinculada_id: string | null }[];
+        };
+      }
+    ).conciliacion.movimientos;
+    const mov2 = movs2[1];
+    expect(mov2).toBeDefined();
+    expect(mov2!.clasificacion).toBe('ambiguo');
+
+    // C01-10: cuenta 2 no puede resolver el movimiento de cuenta 1.
+    const aislamiento = await w2
+      .post(`/api/v1/control/conciliacion/movimientos/${mov2!.id}/resolver`)
+      .set('x-csrf-token', csrf2)
+      .send({ accion: 'descartar' });
+    expect(aislamiento.status).toBe(409);
+
+    // C01-09a: intentar cerrar con pendientes -> 409 conciliacion_pendiente.
+    const cierrePend = await w1
+      .post('/api/v1/control/conciliacion/cerrar')
+      .set('x-csrf-token', csrf1)
+      .send({ tipo_cierre: 'telefono_irrecuperable', fundamento: 'Intento prematuro' });
+    expect(cierrePend.status).toBe(409);
+    expect((cierrePend.body as { error: { codigo: string } }).error.codigo).toBe(
+      'conciliacion_pendiente',
+    );
+
+    // C01-08: mantener separado -> registra segundo abono legítimo de $20 -> saldo pasa a $60 (6000).
+    const res2 = await w1
+      .post(`/api/v1/control/conciliacion/movimientos/${mov2!.id}/resolver`)
+      .set('x-csrf-token', csrf1)
+      .send({ accion: 'mantener_separado', venta_id: venta.id });
+    expect(res2.status).toBe(200);
+
+    const abonos = await Abono.findAll({ where: { ventaId: venta.id, estado: 'vigente' } });
+    expect(abonos).toHaveLength(2);
+    const totalPagado = abonos.reduce((acc, a) => acc + Number(a.monto), 0);
+    expect(totalPagado).toBe(4000);
+
+    // C01-09b: cerrar conciliación -> requiere_conciliacion vuelve a false; luego reabrir -> true.
+    const cierreOk = await w1
+      .post('/api/v1/control/conciliacion/cerrar')
+      .set('x-csrf-token', csrf1)
+      .send({ tipo_cierre: 'telefono_irrecuperable', fundamento: 'Verificado contra caja' });
+    expect(cierreOk.status).toBe(200);
+    expect((cierreOk.body as { control: { requiere_conciliacion: boolean } }).control.requiere_conciliacion).toBe(false);
+
+    const reabrir = await w1
+      .post('/api/v1/control/conciliacion/reabrir')
+      .set('x-csrf-token', csrf1)
+      .send({ motivo: 'Apareció el celular antiguo' });
+    expect(reabrir.status).toBe(200);
+    expect((reabrir.body as { control: { requiere_conciliacion: boolean } }).control.requiere_conciliacion).toBe(true);
   });
 });

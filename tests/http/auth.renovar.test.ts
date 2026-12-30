@@ -7,7 +7,7 @@ import request from 'supertest';
 
 import { crearApp } from '../../src/app.js';
 import { obtenerBaseDatos } from '../../src/config/baseDatos.js';
-import { Dispositivo, Sesion, Usuario } from '../../src/models/index.js';
+import { AuditoriaEvento, Dispositivo, Sesion, Usuario } from '../../src/models/index.js';
 
 const PREFIJO_CORREO = 'rf02-renovar-jest-';
 const CONTRASENA = 'ClaveValida1!';
@@ -173,19 +173,23 @@ describe('POST /api/v1/auth/renovar — RF-02', () => {
     await baseDatos.close();
   });
 
-  test('RF-02 CA4: renueva un access de 15 minutos con claims correctos sin rotar el refresh', async () => {
+  test('P2-01/P2-02: rota el refresh conservando expiración de 30 días y revoca familia al detectar reutilización', async () => {
     const contexto = await crearContextoSesion();
     const hashAntes = contexto.sesion.hashTokenRenovacion;
+    const expiraOriginal = contexto.sesion.expiraEn.getTime();
 
     const primera = await renovar(contexto.tokenRenovacion);
-    const segunda = await renovar(contexto.tokenRenovacion);
-
     expect(primera.status).toBe(200);
-    expect(segunda.status).toBe(200);
     const body = cuerpoRenovacion(primera.body as unknown);
-    expect(Object.keys(body.datos).sort()).toEqual(['accesoExpiraEn', 'tokenAcceso']);
-    expect(body.datos.tokenRenovacion).toBeUndefined();
-    expect(body.datos.renovacionExpiraEn).toBeUndefined();
+    expect(Object.keys(body.datos).sort()).toEqual([
+      'accesoExpiraEn',
+      'renovacionExpiraEn',
+      'tokenAcceso',
+      'tokenRenovacion',
+    ]);
+    expect(body.datos.tokenRenovacion).toBeTruthy();
+    expect(body.datos.tokenRenovacion).not.toBe(contexto.tokenRenovacion);
+    expect(new Date(body.datos.renovacionExpiraEn ?? '').getTime()).toBe(expiraOriginal);
 
     const acceso = await jwtVerify(body.datos.tokenAcceso, new TextEncoder().encode(SECRETO_ACCESO), {
       algorithms: ['HS256'],
@@ -204,10 +208,43 @@ describe('POST /api/v1/auth/renovar — RF-02', () => {
     expect(new Date(body.datos.accesoExpiraEn).getTime()).toBe((acceso.payload.exp ?? 0) * 1000);
 
     await contexto.sesion.reload();
-    expect(contexto.sesion.hashTokenRenovacion).toBe(hashAntes);
+    expect(contexto.sesion.hashTokenAnterior).toBe(hashAntes);
     expect(contexto.sesion.hashTokenRenovacion).toBe(
-      createHash('sha256').update(contexto.tokenRenovacion).digest('hex'),
+      createHash('sha256').update(body.datos.tokenRenovacion ?? '').digest('hex'),
     );
+    expect(contexto.sesion.rotadoEn).not.toBeNull();
+
+    // Segunda rotación legítima con el nuevo token debe funcionar.
+    const segunda = await renovar(body.datos.tokenRenovacion ?? '');
+    expect(segunda.status).toBe(200);
+    const body2 = cuerpoRenovacion(segunda.body as unknown);
+    expect(body2.datos.tokenRenovacion).not.toBe(body.datos.tokenRenovacion);
+    expect(new Date(body2.datos.renovacionExpiraEn ?? '').getTime()).toBe(expiraOriginal);
+
+    // Reutilizar el token anterior (body.datos.tokenRenovacion) revoca toda la familia y audita sin secretos.
+    const reutilizacion = await renovar(body.datos.tokenRenovacion ?? '');
+    expect(reutilizacion.status).toBe(401);
+    expect((reutilizacion.body as CuerpoError).error.codigo).toBe('sesion_revocada');
+
+    await contexto.sesion.reload();
+    expect(contexto.sesion.revocadaEn).not.toBeNull();
+    expect(contexto.sesion.reutilizadoDetectadoEn).not.toBeNull();
+
+    // El último token válido (body2) también queda invalidado al revocar la familia.
+    const conUltimo = await renovar(body2.datos.tokenRenovacion ?? '');
+    expect(conUltimo.status).toBe(401);
+
+    const eventoAuditoria = await AuditoriaEvento.findOne({
+      where: {
+        actorId: contexto.usuario.id,
+        accion: 'sesion.refresh.reutilizacion',
+      },
+    });
+    expect(eventoAuditoria).not.toBeNull();
+    expect(JSON.stringify(eventoAuditoria?.metadatosJson ?? {})).not.toContain(
+      body.datos.tokenRenovacion ?? '',
+    );
+    await AuditoriaEvento.destroy({ where: { actorId: contexto.usuario.id } });
   });
 
   test.each([undefined, '', 'Bearer', 'bearer token', 'Bearer  token', 'Basic token', 'Bearer token extra'])(
@@ -256,7 +293,9 @@ describe('POST /api/v1/auth/renovar — RF-02', () => {
     expect(respuesta.status).toBe(200);
     expect(Object.keys(cuerpoRenovacion(respuesta.body as unknown).datos).sort()).toEqual([
       'accesoExpiraEn',
+      'renovacionExpiraEn',
       'tokenAcceso',
+      'tokenRenovacion',
     ]);
   });
 
