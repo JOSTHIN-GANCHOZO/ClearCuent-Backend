@@ -1,9 +1,10 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import argon2 from 'argon2';
 import { Op } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
+import { obtenerSecretoVerificacionCorreo } from '../config/entorno.js';
 import {
   ContextoAuthWeb,
   IntentoAutenticacion,
@@ -17,10 +18,11 @@ import type { RegistroWebEntrada } from '../schemas/registro.schema.js';
 import { bloquearCorreo, obtenerAhoraSerializado } from '../utils/transacciones.js';
 import { crearHashComprobante, crearHmacCorreo } from '../utils/verificacionCorreo.js';
 import { ErrorAuth } from './auth.service.js';
+import { crearDesafio2faAdmin } from './admin2fa.service.js';
+import { registrarEventoAuditoriaSeguro } from './auditoria.service.js';
 import { verificarIdTokenGoogle } from './googleAuth.service.js';
 
 const DURACION_CONTEXTO_MS = 10 * 60 * 1000;
-const DURACION_SESION_ADMIN_MS = 15 * 60 * 1000;
 const DURACION_SESION_MERCHANT_MS = 8 * 60 * 60 * 1000;
 const MAX_INTENTOS_LOGIN_WEB = 5;
 const BLOQUEO_LOGIN_WEB_MS = 15 * 60 * 1000;
@@ -172,11 +174,31 @@ export const loginWeb = async (
 
   if (!usuario || !claveValida) {
     await registrarFallo();
+    if (usuario?.rol === 'ADMIN') {
+      await registrarEventoAuditoriaSeguro({
+        actorId: usuario.id,
+        actorRol: 'ADMIN',
+        accion: 'admin.login',
+        entidad: 'sesion_web',
+        entidadId: usuario.id,
+        resultado: 'fallo',
+        motivo: 'credenciales_invalidas',
+      });
+    }
     throw new ErrorWebAuth('credenciales_invalidas');
   }
 
   if (usuario.rol === 'ADMIN' && usuario.accesoAdminRevocadoEn !== null) {
     await registrarFallo();
+    await registrarEventoAuditoriaSeguro({
+      actorId: usuario.id,
+      actorRol: 'ADMIN',
+      accion: 'admin.login',
+      entidad: 'sesion_web',
+      entidadId: usuario.id,
+      resultado: 'bloqueado',
+      motivo: 'acceso_admin_revocado',
+    });
     throw new ErrorWebAuth('credenciales_invalidas');
   }
 
@@ -187,21 +209,18 @@ export const loginWeb = async (
     await registroIntento.save();
   }
 
-  const duracionMs =
-    usuario.rol === 'ADMIN' ? DURACION_SESION_ADMIN_MS : DURACION_SESION_MERCHANT_MS;
+  // P1.5: ADMIN nunca recibe sesión completa sin validar el segundo factor TOTP.
+  if (usuario.rol === 'ADMIN') {
+    return crearDesafio2faAdmin(usuario);
+  }
+
+  const duracionMs = DURACION_SESION_MERCHANT_MS;
   const expiraEn = new Date(ahora.getTime() + duracionMs);
   const sesionId = randomUUID();
   const sesionVerificador = generarSecreto();
   const nuevoCsrf = generarSecreto();
 
   await obtenerBaseDatos().transaction(async (transaction) => {
-    if (usuario.rol === 'ADMIN') {
-      await SesionWeb.update(
-        { revocadoEn: ahora, motivoRevocacion: 'nuevo_login' },
-        { where: { usuarioId: usuario.id, rol: 'ADMIN', revocadoEn: null }, transaction },
-      );
-    }
-
     await SesionWeb.create(
       {
         id: sesionId,
@@ -446,11 +465,12 @@ export const cambiarContrasenaWeb = async (
   const valida = await argon2.verify(usuario.hashContrasena ?? HASH_DUMMY_ARGON2, contrasenaActual);
   if (!valida) throw new ErrorWebAuth('credenciales_invalidas');
 
+  // P0.2: alinea los parámetros Argon2id con auth/recuperación sin invalidar hashes previos en verify().
   usuario.hashContrasena = await argon2.hash(contrasenaNueva, {
     type: argon2.argon2id,
-    memoryCost: 65536,
-    timeCost: 3,
-    parallelism: 4,
+    memoryCost: 19456,
+    timeCost: 2,
+    parallelism: 1,
   });
   await usuario.save();
 
@@ -688,4 +708,112 @@ export const registrarWeb = async (entrada: RegistroWebEntrada) => {
       },
     };
   });
+};
+
+const VIGENCIA_REAUTH_MS = 5 * 60 * 1000;
+
+interface PayloadReauthWeb {
+  uid: string;
+  sid: string;
+  met: 'contrasena' | 'google';
+  exp: number;
+}
+
+const firmarPayloadReauth = (payloadB64: string): string =>
+  createHmac('sha256', obtenerSecretoVerificacionCorreo())
+    .update(`reauth-web:${payloadB64}`)
+    .digest('base64url');
+
+export const emitirTokenReautenticacion = (
+  usuarioId: string,
+  sesionWebId: string,
+  metodo: 'contrasena' | 'google',
+): { reautenticacion_token: string; expira_en: string } => {
+  const exp = Date.now() + VIGENCIA_REAUTH_MS;
+  const payload: PayloadReauthWeb = { uid: usuarioId, sid: sesionWebId, met: metodo, exp };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const firma = firmarPayloadReauth(payloadB64);
+  return {
+    reautenticacion_token: `${payloadB64}.${firma}`,
+    expira_en: new Date(exp).toISOString(),
+  };
+};
+
+export const verificarTokenReautenticacion = (
+  token: string,
+  usuarioId: string,
+  sesionWebId: string,
+): boolean => {
+  const partes = token.split('.');
+  if (partes.length !== 2) return false;
+  const [payloadB64, firma] = partes;
+  if (!payloadB64 || !firma) return false;
+  const firmaEsperada = firmarPayloadReauth(payloadB64);
+  const a = Buffer.from(firma, 'utf8');
+  const b = Buffer.from(firmaEsperada, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<PayloadReauthWeb>;
+    return (
+      parsed.uid === usuarioId &&
+      parsed.sid === sesionWebId &&
+      (parsed.met === 'contrasena' || parsed.met === 'google') &&
+      typeof parsed.exp === 'number' &&
+      parsed.exp > Date.now()
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const verificarCredencialReautenticacion = async (
+  usuario: Usuario,
+  entrada: { contrasena?: string | undefined; idTokenGoogle?: string | undefined },
+): Promise<'contrasena' | 'google'> => {
+  if (entrada.contrasena) {
+    if (!usuario.hashContrasena) {
+      throw new ErrorWebAuth('credenciales_invalidas');
+    }
+    const valida = await argon2.verify(usuario.hashContrasena, entrada.contrasena);
+    if (!valida) {
+      throw new ErrorWebAuth('credenciales_invalidas');
+    }
+    return 'contrasena';
+  }
+  if (entrada.idTokenGoogle) {
+    let perfil: Awaited<ReturnType<typeof verificarIdTokenGoogle>>;
+    try {
+      perfil = await verificarIdTokenGoogle(entrada.idTokenGoogle);
+    } catch {
+      throw new ErrorWebAuth('credenciales_invalidas');
+    }
+    const coincideSub = Boolean(usuario.googleSub && usuario.googleSub === perfil.googleSub);
+    const coincideCorreo =
+      usuario.correo.trim().toLowerCase() === perfil.correo.trim().toLowerCase();
+    if (!coincideSub && !coincideCorreo) {
+      throw new ErrorWebAuth('credenciales_invalidas');
+    }
+    return 'google';
+  }
+  throw new ErrorWebAuth('datos_invalidos');
+};
+
+export const reautenticarWeb = async (
+  cookieSid: string | undefined,
+  tokenCsrf: string | undefined,
+  entrada: { contrasena?: string | undefined; idTokenGoogle?: string | undefined },
+) => {
+  const verificada = await verificarSesionWeb(cookieSid, tokenCsrf, true);
+  if (!verificada || verificada.rol !== 'MERCHANT') {
+    throw new ErrorWebAuth('no_autenticado');
+  }
+  const usuario = await Usuario.findByPk(verificada.usuarioId);
+  if (!usuario) {
+    throw new ErrorWebAuth('no_autenticado');
+  }
+  const metodo = await verificarCredencialReautenticacion(usuario, entrada);
+  return {
+    ...emitirTokenReautenticacion(usuario.id, verificada.sesionId, metodo),
+    metodo,
+  };
 };

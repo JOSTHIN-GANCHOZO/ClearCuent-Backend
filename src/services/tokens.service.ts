@@ -236,3 +236,35 @@ export const crearTokens = async (entrada: CrearTokensEntrada): Promise<TokensEm
     hashTokenRenovacion: createHash('sha256').update(tokenRenovacion).digest('hex'),
   };
 };
+
+// RFC 9700 §4.14: la rotación emite un nuevo jti conservando el expiraEn fijo de 30 días.
+export const crearTokenRenovacionRotado = async (entrada: {
+  usuarioId: string;
+  sesionId: string;
+  dispositivoId: string;
+  ahora: Date;
+  expiraEn: Date;
+}): Promise<{ tokenRenovacion: string; hashTokenRenovacion: string }> => {
+  const { secretoRenovacion } = obtenerConfiguracionAuth();
+  const emitidoEn = Math.floor(entrada.ahora.getTime() / 1000);
+  const renovacionExpira = Math.floor(entrada.expiraEn.getTime() / 1000);
+
+  const tokenRenovacion = await new SignJWT({
+    sid: entrada.sesionId,
+    did: entrada.dispositivoId,
+    tipo: 'refresh',
+  })
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setSubject(entrada.usuarioId)
+    .setIssuer(EMISOR)
+    .setAudience(AUDIENCIA)
+    .setJti(randomUUID())
+    .setIssuedAt(emitidoEn)
+    .setExpirationTime(renovacionExpira)
+    .sign(secretoRenovacion);
+
+  return {
+    tokenRenovacion,
+    hashTokenRenovacion: createHash('sha256').update(tokenRenovacion).digest('hex'),
+  };
+};
