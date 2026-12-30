@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import { QueryTypes, UniqueConstraintError, type Transaction } from 'sequelize';
 
@@ -47,6 +47,76 @@ type ItemStockSync = {
   producto_id?: string | undefined;
   cantidad: number;
 };
+
+type ItemVentaStockSync = {
+  id: string;
+  producto_id?: string | undefined;
+  cantidad: number;
+};
+
+// P0.4: descuenta stock bajo bloqueo y registra exactamente cuánto stock real se descontó por ítem.
+async function descontarStockPorItems(
+  usuarioId: string,
+  items: ItemVentaStockSync[],
+  ahora: Date,
+  transaction: Transaction,
+): Promise<Map<string, number | null>> {
+  const descontadoPorItem = new Map<string, number | null>();
+  const productoIds = Array.from(
+    new Set(
+      items
+        .filter((item) => item.producto_id && item.cantidad > 0)
+        .map((item) => item.producto_id as string),
+    ),
+  ).sort();
+  if (productoIds.length === 0) return descontadoPorItem;
+
+  const baseDatos = obtenerBaseDatos();
+  const filas = await baseDatos.query<{ id: string; stock: number | string }>(
+    `SELECT id, stock
+     FROM productos
+     WHERE usuario_id = :usuarioId AND id IN (:productoIds) AND stock IS NOT NULL
+     ORDER BY id ASC
+     FOR UPDATE`,
+    {
+      replacements: { usuarioId, productoIds },
+      type: QueryTypes.SELECT,
+      transaction,
+    },
+  );
+  const stockDisponible = new Map<string, number>(
+    filas.map((fila) => [fila.id, Number(fila.stock)]),
+  );
+  const actualizadoPorProducto = new Map<string, number>();
+
+  for (const item of items) {
+    if (!item.producto_id || item.cantidad <= 0 || !stockDisponible.has(item.producto_id)) {
+      descontadoPorItem.set(item.id, null);
+      continue;
+    }
+    const disponible = stockDisponible.get(item.producto_id) ?? 0;
+    const descontado = Math.min(disponible, item.cantidad);
+    const restante = disponible - descontado;
+    stockDisponible.set(item.producto_id, restante);
+    actualizadoPorProducto.set(item.producto_id, restante);
+    descontadoPorItem.set(item.id, descontado);
+  }
+
+  for (const [productoId, nuevoStock] of actualizadoPorProducto.entries()) {
+    await baseDatos.query(
+      `UPDATE productos
+       SET stock = :nuevoStock, actualizado_en = :ahora
+       WHERE id = :productoId AND usuario_id = :usuarioId AND stock IS NOT NULL`,
+      {
+        replacements: { nuevoStock, ahora, productoId, usuarioId },
+        type: QueryTypes.UPDATE,
+        transaction,
+      },
+    );
+  }
+
+  return descontadoPorItem;
+}
 
 async function ajustarStockProductos(
   usuarioId: string,
@@ -119,7 +189,7 @@ const dependenciaPendiente = (idOperacion: string): ResultadoOperacion => ({
   resultado: 'reintentar',
 });
 
-const generarCodigoComprobanteDefinitivo = async (
+export const generarCodigoComprobanteDefinitivo = async (
   usuarioId: string,
   transaction: Transaction,
 ): Promise<string> => {
@@ -294,6 +364,12 @@ const procesarVentaCredito = async (
     },
     { transaction },
   );
+  const descontadoPorItem = await descontarStockPorItems(
+    usuarioId,
+    datos.items,
+    ahora,
+    transaction,
+  );
   await VentaItem.bulkCreate(
     datos.items.map((item) => ({
       id: item.id,
@@ -303,12 +379,12 @@ const procesarVentaCredito = async (
       concepto: item.concepto,
       cantidad: item.cantidad,
       precioUnitario: item.precio_unitario,
+      stockDescontado: descontadoPorItem.get(item.id) ?? null,
       creadoEn: ahora,
       actualizadoEn: ahora,
     })),
     { transaction },
   );
-  await ajustarStockProductos(usuarioId, datos.items, 'descontar', ahora, transaction);
   const cuotaPorNumero = new Map(datos.cuotas.map((cuota) => [cuota.numero, cuota]));
   await Cuota.bulkCreate(
     cronograma.map((cuota) => ({
@@ -532,6 +608,12 @@ const procesarVentaContado = async (
     },
     { transaction },
   );
+  const descontadoPorItem = await descontarStockPorItems(
+    usuarioId,
+    datos.items,
+    ahora,
+    transaction,
+  );
   await VentaItem.bulkCreate(
     datos.items.map((item) => ({
       id: item.id,
@@ -541,12 +623,12 @@ const procesarVentaContado = async (
       concepto: item.concepto,
       cantidad: item.cantidad,
       precioUnitario: item.precio_unitario,
+      stockDescontado: descontadoPorItem.get(item.id) ?? null,
       creadoEn: ahora,
       actualizadoEn: ahora,
     })),
     { transaction },
   );
-  await ajustarStockProductos(usuarioId, datos.items, 'descontar', ahora, transaction);
   // RF-16 CA4; RN 5.3.3: el pago se guarda como Abono de tipo contado, sin cuotas.
   await Abono.create(
     {
@@ -639,7 +721,7 @@ const procesarVentaContado = async (
   };
 };
 
-const fechaActualEnZona = (zonaHoraria: string): string => {
+export const fechaActualEnZona = (zonaHoraria: string): string => {
   const partes = new Intl.DateTimeFormat('en-CA', {
     timeZone: zonaHoraria,
     year: 'numeric',
@@ -790,13 +872,23 @@ const procesarVentaAnular = async (
   venta.actualizadoEn = ahora;
   await venta.save({ transaction });
   const itemsVenta = await VentaItem.findAll({
-    attributes: ['productoId', 'cantidad'],
+    attributes: ['productoId', 'stockDescontado'],
     where: { usuarioId, ventaId: venta.id },
     transaction,
   });
   await ajustarStockProductos(
     usuarioId,
-    itemsVenta.map((item) => ({ producto_id: item.productoId ?? undefined, cantidad: item.cantidad })),
+    itemsVenta
+      .filter(
+        (item) =>
+          item.productoId !== null &&
+          item.stockDescontado !== null &&
+          item.stockDescontado > 0,
+      )
+      .map((item) => ({
+        producto_id: item.productoId as string,
+        cantidad: item.stockDescontado as number,
+      })),
     'devolver',
     ahora,
     transaction,
@@ -1231,6 +1323,39 @@ const procesarAbono = async (
   };
 };
 
+const normalizarParaHash = (valor: unknown): unknown => {
+  if (Array.isArray(valor)) {
+    return valor.map(normalizarParaHash);
+  }
+  if (valor !== null && typeof valor === 'object') {
+    const ordenado: Record<string, unknown> = {};
+    for (const clave of Object.keys(valor).sort()) {
+      const val = (valor as Record<string, unknown>)[clave];
+      if (val !== undefined) {
+        ordenado[clave] = normalizarParaHash(val);
+      }
+    }
+    return ordenado;
+  }
+  return valor;
+};
+
+// P0.3: hash SHA-256 canónico del contenido de negocio (excluye metadatos de transporte/reintento).
+export const calcularPayloadHash = (operacion: {
+  tipo: string;
+  entidad_id: string;
+  datos: unknown;
+}): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify({
+        tipo: operacion.tipo,
+        entidad_id: operacion.entidad_id,
+        datos: normalizarParaHash(operacion.datos),
+      }),
+    )
+    .digest('hex');
+
 const procesarOperacion = async (
   usuarioId: string,
   dispositivoId: string,
@@ -1238,6 +1363,7 @@ const procesarOperacion = async (
   transaction: Transaction,
   opciones: { esPreCorteCesion?: boolean | undefined; modoConciliacion?: 'normal' | 'tardia' | undefined } = {},
 ): Promise<ResultadoOperacion> => {
+  const payloadHash = calcularPayloadHash(operacion);
   const existente = await OperacionSync.findByPk(operacion.id_operacion, { transaction });
   if (existente) {
     if (existente.usuarioId !== usuarioId) {
@@ -1245,6 +1371,13 @@ const procesarOperacion = async (
         operacion.id_operacion,
         'registro_inexistente',
         'La operación no está disponible',
+      );
+    }
+    if (existente.payloadHash !== payloadHash) {
+      return resultadoRechazado(
+        operacion.id_operacion,
+        'conflicto_idempotencia',
+        'El identificador de operación ya fue usado con datos distintos',
       );
     }
     const original = existente.respuesta as ResultadoOperacion;
@@ -1330,6 +1463,7 @@ const procesarOperacion = async (
         fechaRecibida: new Date(),
         resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
         respuesta,
+        payloadHash,
       },
       { transaction },
     );
@@ -1389,6 +1523,7 @@ const procesarOperacion = async (
         fechaRecibida: new Date(),
         resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
         respuesta,
+        payloadHash,
       },
       { transaction },
     );
@@ -1421,6 +1556,7 @@ const procesarOperacion = async (
         fechaRecibida: new Date(),
         resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
         respuesta,
+        payloadHash,
       },
       { transaction },
     );
@@ -1440,6 +1576,7 @@ const procesarOperacion = async (
         fechaRecibida: new Date(),
         resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
         respuesta,
+        payloadHash,
       },
       { transaction },
     );
@@ -1458,6 +1595,7 @@ const procesarOperacion = async (
         fechaRecibida: new Date(),
         resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
         respuesta,
+        payloadHash,
       },
       { transaction },
     );
@@ -1476,6 +1614,7 @@ const procesarOperacion = async (
         fechaRecibida: new Date(),
         resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
         respuesta,
+        payloadHash,
       },
       { transaction },
     );
@@ -1533,6 +1672,7 @@ const procesarOperacion = async (
       fechaRecibida: new Date(),
       resultado: respuesta.resultado === 'aceptada' ? 'aceptada' : 'rechazada',
       respuesta,
+      payloadHash,
     },
     { transaction },
   );

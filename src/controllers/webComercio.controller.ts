@@ -4,8 +4,10 @@ import { z } from 'zod';
 import { obtenerIdentidadAcceso } from '../middleware/auth.middleware.js';
 import { extraerContextoControl } from '../middleware/webAuth.middleware.js';
 import {
+  anularAbonoComercioWeb,
   crearClienteComercioWeb,
   crearEgresoComercioWeb,
+  ErrorComercioWeb,
   listarClientesComercioWeb,
   listarEgresosComercioWeb,
   listarVentasComercioWeb,
@@ -258,6 +260,46 @@ export const crearEgresoComercio = async (
     const egreso = await crearEgresoComercioWeb(identidad.usuarioId, parsed.data, contextoControl);
     res.status(201).json({ egreso });
   } catch (error) {
+    next(error);
+  }
+};
+
+const anularAbonoBodySchema = z
+  .object({
+    motivo: z.string().trim().min(3).max(250),
+  })
+  .strict();
+
+export const anularAbonoComercio = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  const idParsed = uuidSchema.safeParse(req.params.id);
+  const bodyParsed = anularAbonoBodySchema.safeParse(req.body);
+  if (!idParsed.success || !bodyParsed.success) {
+    res.status(400).json({
+      error: { codigo: 'datos_invalidos', mensaje: 'Los datos de anulación no son válidos', detalles: [] },
+    });
+    return;
+  }
+  try {
+    const identidad = obtenerIdentidadAcceso(res);
+    const contextoControl = extraerContextoControl(req, res);
+    const venta = await anularAbonoComercioWeb(
+      identidad.usuarioId,
+      idParsed.data,
+      bodyParsed.data.motivo,
+      contextoControl,
+    );
+    res.status(200).json({ venta });
+  } catch (error) {
+    if (error instanceof ErrorComercioWeb) {
+      res.status(error.estadoHttp).json({
+        error: { codigo: error.codigo, mensaje: error.mensaje, detalles: [] },
+      });
+      return;
+    }
     next(error);
   }
 };

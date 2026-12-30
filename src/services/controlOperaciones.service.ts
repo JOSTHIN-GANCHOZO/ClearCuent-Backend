@@ -1,19 +1,28 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
   Abono,
   Cliente,
+  ConciliacionControl,
   ControlOperacion,
   ControlSolicitud,
   Dispositivo,
   Egreso,
   OperacionSync,
+  Sesion,
+  Usuario,
   Venta,
 } from '../models/index.js';
 import type { EstadoControl, TitularControl } from '../models/controlOperacion.model.js';
 import type { TipoControlSolicitud } from '../models/controlSolicitud.model.js';
+import { registrarEventoAuditoriaSeguro } from './auditoria.service.js';
+import {
+  ErrorWebAuth,
+  verificarCredencialReautenticacion,
+  verificarTokenReautenticacion,
+} from './webAuth.service.js';
 
 export type CodigoErrorControl =
   | 'control_requerido'
@@ -24,6 +33,9 @@ export type CodigoErrorControl =
   | 'control_version_obsoleta'
   | 'control_dispositivo_revocado'
   | 'control_recuperacion_pendiente'
+  | 'reautenticacion_requerida'
+  | 'saldo_por_verificar'
+  | 'conciliacion_pendiente'
   | 'version_incompatible'
   | 'conflicto_idempotencia'
   | 'transicion_invalida'
@@ -54,7 +66,12 @@ export class ErrorControlOperaciones extends Error {
     public readonly estadoControl?: DetalleEstadoControl,
   ) {
     super(mensaje);
-    this.estadoHttp = codigo === 'canal_no_autorizado' ? 403 : 409;
+    this.estadoHttp =
+      codigo === 'canal_no_autorizado'
+        ? 403
+        : codigo === 'reautenticacion_requerida'
+          ? 401
+          : 409;
   }
 }
 
@@ -88,6 +105,11 @@ export const asegurarControlOperacion = async (
   usuarioId: string,
   transaction: Transaction,
 ): Promise<ControlOperacion> => {
+  // Serializa creación/lectura por usuario incluso antes de que exista fila en control_operaciones.
+  await obtenerBaseDatos().query('SELECT id FROM usuarios WHERE id = :usuarioId FOR UPDATE', {
+    replacements: { usuarioId },
+    transaction,
+  });
   const existente = await ControlOperacion.findByPk(usuarioId, {
     transaction,
     lock: transaction.LOCK.UPDATE,
@@ -97,7 +119,7 @@ export const asegurarControlOperacion = async (
   const [dispositivo, tieneSync, tieneVentas, tieneEgresos, tieneAbonos, tieneClientes] =
     await Promise.all([
       Dispositivo.findOne({
-        where: { usuarioId },
+        where: { usuarioId, revocadoEn: null },
         order: [['actualizadoEn', 'DESC']],
         transaction,
       }),
@@ -218,7 +240,7 @@ export const validarControlEscrituraWeb = async (
   const control = await asegurarControlOperacion(usuarioId, transaction);
   const detalle = serializarControl(control, sesionWebId);
 
-  if (control.estado === 'recuperacion_pendiente' || control.requiereConciliacion) {
+  if (control.estado === 'recuperacion_pendiente') {
     throw new ErrorControlOperaciones(
       'control_recuperacion_pendiente',
       'La cuenta requiere conciliación antes de registrar movimientos en la computadora',
@@ -272,6 +294,15 @@ export const validarControlOperacionMovil = async (
 ): Promise<ControlOperacion> => {
   const control = await asegurarControlOperacion(usuarioId, transaction);
   const detalle = serializarControl(control, null);
+
+  const dispositivo = await Dispositivo.findByPk(dispositivoId, { transaction });
+  if (!dispositivo || dispositivo.usuarioId !== usuarioId || dispositivo.revocadoEn !== null) {
+    throw new ErrorControlOperaciones(
+      'control_dispositivo_revocado',
+      'Este celular fue desautorizado o revocado. Concilia tus movimientos en la web antes de operar',
+      detalle,
+    );
+  }
 
   if (control.dispositivoId && control.dispositivoId !== dispositivoId) {
     throw new ErrorControlOperaciones(
@@ -412,7 +443,16 @@ export const responderSolicitudMovil = async (
     const control = await asegurarControlOperacion(usuarioId, transaction);
     const detalle = serializarControl(control, null);
 
-    if (control.dispositivoId && control.dispositivoId !== dispositivoId) {
+    const dispositivo = await Dispositivo.findByPk(dispositivoId, { transaction });
+  if (!dispositivo || dispositivo.usuarioId !== usuarioId || dispositivo.revocadoEn !== null) {
+    throw new ErrorControlOperaciones(
+      'control_dispositivo_revocado',
+      'Este celular fue desautorizado o revocado. Concilia tus movimientos en la web antes de operar',
+      detalle,
+    );
+  }
+
+  if (control.dispositivoId && control.dispositivoId !== dispositivoId) {
       throw new ErrorControlOperaciones(
         'control_dispositivo_revocado',
         'Este dispositivo ya no es el titular vinculado',
@@ -689,7 +729,16 @@ export const confirmarControlMovil = async (
     const control = await asegurarControlOperacion(usuarioId, transaction);
     const detalle = serializarControl(control, null);
 
-    if (control.dispositivoId && control.dispositivoId !== dispositivoId) {
+    const dispositivo = await Dispositivo.findByPk(dispositivoId, { transaction });
+  if (!dispositivo || dispositivo.usuarioId !== usuarioId || dispositivo.revocadoEn !== null) {
+    throw new ErrorControlOperaciones(
+      'control_dispositivo_revocado',
+      'Este celular fue desautorizado o revocado. Concilia tus movimientos en la web antes de operar',
+      detalle,
+    );
+  }
+
+  if (control.dispositivoId && control.dispositivoId !== dispositivoId) {
       throw new ErrorControlOperaciones(
         'control_dispositivo_revocado',
         'Este dispositivo fue revocado. No puede retomar el control automáticamente',
@@ -742,11 +791,38 @@ export const confirmarControlMovil = async (
     return serializarControl(control, null);
   });
 
+export const validarSaldoVerificadoParaEnvio = async (
+  usuarioId: string,
+  transaction?: Transaction,
+): Promise<void> => {
+  const ejecutar = async (t: Transaction): Promise<void> => {
+    const control = await asegurarControlOperacion(usuarioId, t);
+    if (control.requiereConciliacion || control.estado === 'recuperacion_pendiente') {
+      throw new ErrorControlOperaciones(
+        'saldo_por_verificar',
+        'Saldo por verificar tras recuperación de emergencia. Concilia los movimientos antes de compartir estados de cuenta.',
+        serializarControl(control, null),
+      );
+    }
+  };
+  if (transaction) return ejecutar(transaction);
+  return obtenerBaseDatos().transaction(ejecutar);
+};
+
+export interface OpcionesRecuperacionWeb {
+  contrasena?: string | undefined;
+  idTokenGoogle?: string | undefined;
+  reautenticacionToken?: string | undefined;
+  versionEsperada?: number | undefined;
+  motivo?: string | undefined;
+}
+
 export const recuperarControlWeb = async (
   usuarioId: string,
   sesionWebId: string,
   solicitudId: string,
   accion: 'recuperar' | 'conciliar',
+  opciones?: OpcionesRecuperacionWeb,
 ): Promise<DetalleEstadoControl> =>
   obtenerBaseDatos().transaction(async (transaction) => {
     const hash = hashPayload({ accion: 'recuperar_web', tipo: accion, sesionWebId });
@@ -762,22 +838,133 @@ export const recuperarControlWeb = async (
     }
 
     const control = await asegurarControlOperacion(usuarioId, transaction);
-    const ahora = new Date();
+    if (
+      typeof opciones?.versionEsperada === 'number' &&
+      Number(control.version) !== opciones.versionEsperada
+    ) {
+      throw new ErrorControlOperaciones(
+        'control_version_obsoleta',
+        'El estado del control cambió en otra pestaña o dispositivo. Actualiza antes de continuar.',
+        serializarControl(control, sesionActualOrNull(sesionWebId)),
+      );
+    }
 
-    // Si existía un dispositivo previo y se recupera desde web por pérdida/cambio, se desvincula el permiso anterior.
+    if (accion === 'recuperar') {
+      const usuario = await Usuario.findByPk(usuarioId, { transaction });
+      if (!usuario) {
+        throw new ErrorControlOperaciones('reautenticacion_requerida', 'Usuario no disponible');
+      }
+      let reautenticado = false;
+      if (opciones?.reautenticacionToken) {
+        reautenticado = verificarTokenReautenticacion(
+          opciones.reautenticacionToken,
+          usuarioId,
+          sesionWebId,
+        );
+      } else if (opciones?.contrasena || opciones?.idTokenGoogle) {
+        try {
+          await verificarCredencialReautenticacion(usuario, {
+            contrasena: opciones.contrasena,
+            idTokenGoogle: opciones.idTokenGoogle,
+          });
+          reautenticado = true;
+        } catch (err) {
+          if (err instanceof ErrorWebAuth) {
+            throw new ErrorControlOperaciones(
+              'reautenticacion_requerida',
+              'La confirmación de identidad con contraseña o Google no es válida',
+              serializarControl(control, sesionActualOrNull(sesionWebId)),
+            );
+          }
+          throw err;
+        }
+      }
+      if (!reautenticado) {
+        throw new ErrorControlOperaciones(
+          'reautenticacion_requerida',
+          'Debes confirmar tu identidad con contraseña o Google para recuperar el control de emergencia',
+          serializarControl(control, sesionActualOrNull(sesionWebId)),
+        );
+      }
+    }
+
+    const ahora = new Date();
+    const dispositivoPrevioId = control.dispositivoId ?? null;
+
+    if (accion === 'recuperar') {
+      // C-01 P1.2: revoca dispositivos y sesiones móviles activas para impedir reescritura o reactivación silenciosa.
+      await Dispositivo.update(
+        { revocadoEn: ahora, actualizadoEn: ahora },
+        { where: { usuarioId, revocadoEn: null }, transaction },
+      );
+      await Sesion.update(
+        {
+          revocadaEn: ahora,
+          actualizadoEn: ahora,
+        },
+        { where: { usuarioId, revocadaEn: null }, transaction },
+      );
+      if (control.solicitudId) {
+        await ControlSolicitud.update(
+          { estado: 'cancelada', actualizadoEn: ahora },
+          { where: { id: control.solicitudId, usuarioId, estado: 'pendiente' }, transaction },
+        );
+      }
+    }
+
+    const versionAnterior = Number(control.version);
     control.estado = 'web_activo';
     control.titular = 'web';
     control.sesionWebId = sesionWebId;
     control.dispositivoId = null;
     control.solicitudId = null;
     control.puntoCorteCursor = null;
-    control.motivoBloqueo = accion === 'conciliar' ? null : 'recuperacion_desde_web';
-    control.requiereConciliacion = false;
-    control.version = Number(control.version) + 1;
+    control.motivoBloqueo =
+      accion === 'conciliar'
+        ? null
+        : opciones?.motivo?.trim() || 'recuperacion_emergencia_web';
+    control.requiereConciliacion = accion === 'recuperar';
+    control.version = versionAnterior + 1;
     control.actualizadoEn = ahora;
     await control.save({ transaction });
 
+    if (accion === 'recuperar') {
+      await ConciliacionControl.create(
+        {
+          id: randomUUID(),
+          usuarioId,
+          solicitudId,
+          sesionWebId,
+          dispositivoRevocadoId: dispositivoPrevioId,
+          motivo: (control.motivoBloqueo ?? 'recuperacion_emergencia_web').slice(0, 64),
+          estado: 'abierta',
+          tipoCierre: null,
+          fundamentoCierre: null,
+          versionAnterior,
+          versionNueva: Number(control.version),
+          ultimoSaldoConfirmadoEn: control.ultimaSyncCompletaEn ?? null,
+          creadoEn: ahora,
+          cerradoEn: null,
+          reabiertoEn: null,
+          actualizadoEn: ahora,
+        },
+        { transaction },
+      );
+    }
+
     const respuesta = serializarControl(control, sesionActualOrNull(sesionWebId));
+    await registrarEventoAuditoriaSeguro({
+      actorId: usuarioId,
+      actorRol: 'MERCHANT',
+      accion: accion === 'recuperar' ? 'control.recuperacion_emergencia' : 'control.conciliacion_desbloqueo',
+      entidad: 'control_operaciones',
+      entidadId: usuarioId,
+      resultado: 'exito',
+      motivo: control.motivoBloqueo ?? undefined,
+      correlacionId: solicitudId,
+      metadatos: { version: Number(control.version), requiereConciliacion: control.requiereConciliacion },
+      transaction,
+    });
     await ControlSolicitud.create(
       {
         id: solicitudId,
@@ -831,6 +1018,15 @@ export const registrarCompatibilidadMovil = async (
 ): Promise<DetalleEstadoControl> =>
   obtenerBaseDatos().transaction(async (transaction) => {
     const control = await asegurarControlOperacion(usuarioId, transaction);
+    const dispositivo = await Dispositivo.findByPk(dispositivoId, { transaction });
+    if (!dispositivo || dispositivo.usuarioId !== usuarioId || dispositivo.revocadoEn !== null) {
+      throw new ErrorControlOperaciones(
+        'control_dispositivo_revocado',
+        'Dispositivo no autorizado',
+        serializarControl(control, null),
+      );
+    }
+
     if (control.dispositivoId && control.dispositivoId !== dispositivoId) {
       throw new ErrorControlOperaciones(
         'control_dispositivo_revocado',

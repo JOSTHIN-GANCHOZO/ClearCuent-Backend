@@ -2,12 +2,18 @@ import { Router } from 'express';
 
 import {
   cancelarControl,
+  cerrarConciliacionControlador,
   compatibilidadMovil,
   confirmarMovil,
   confirmarWeb,
   devolverMovil,
   estadoControl,
+  importarConciliacion,
+  importarConciliacionMovil,
+  obtenerConciliacion,
+  reabrirConciliacionControlador,
   recuperarWeb,
+  resolverConciliacion,
   responderMovil,
   solicitarWeb,
 } from '../controllers/controlOperaciones.controller.js';
@@ -27,6 +33,12 @@ export const crearControlOperacionesRouter = (): Router => {
   router.post('/confirmar-movil', confirmarMovil);
   router.post('/recuperar-web', recuperarWeb);
   router.post('/compatibilidad-movil', compatibilidadMovil);
+  router.get('/conciliacion', obtenerConciliacion);
+  router.post('/conciliacion/importar', importarConciliacion);
+  router.post('/conciliacion/importar-movil', importarConciliacionMovil);
+  router.post('/conciliacion/movimientos/:id/resolver', resolverConciliacion);
+  router.post('/conciliacion/cerrar', cerrarConciliacionControlador);
+  router.post('/conciliacion/reabrir', reabrirConciliacionControlador);
 
   return router;
 };

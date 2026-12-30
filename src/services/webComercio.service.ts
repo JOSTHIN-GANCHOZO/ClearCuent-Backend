@@ -4,6 +4,7 @@ import { Op } from 'sequelize';
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
   Abono,
+  AbonoCuota,
   Cliente,
   Cuota,
   Egreso,
@@ -11,10 +12,12 @@ import {
   Venta,
   VentaItem,
 } from '../models/index.js';
+import { registrarEventoAuditoriaSeguro } from './auditoria.service.js';
 import {
   verificarControlMutacion,
   type ContextoControlMutacion,
 } from './controlOperaciones.service.js';
+import { fechaActualEnZona } from './sync.service.js';
 
 export const formatearYmdZona = (fecha: Date, zona: string): string => {
   try {
@@ -759,7 +762,7 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
   const venta = await Venta.findOne({ where: { id: ventaId, usuarioId } });
   if (!venta) return null;
 
-  const [cliente, items, cuotas, abonos] = await Promise.all([
+  const [cliente, items, cuotas, abonos, aplicaciones] = await Promise.all([
     venta.clienteId
       ? Cliente.findOne({ attributes: ['id', 'nombre', 'telefono'], where: { id: venta.clienteId, usuarioId } })
       : null,
@@ -781,7 +784,19 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
       ],
       raw: true,
     }),
+    AbonoCuota.findAll({
+      where: { ventaId: venta.id, usuarioId },
+      raw: true,
+    }),
   ]);
+
+  const aplicadoPorAbono = new Map<string, number>();
+  for (const ap of aplicaciones) {
+    aplicadoPorAbono.set(
+      ap.abonoId,
+      (aplicadoPorAbono.get(ap.abonoId) ?? 0) + Number(ap.montoAplicado),
+    );
+  }
 
   const total = Number(venta.total);
   const pagado =
@@ -792,6 +807,29 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
           .reduce((acc, a) => acc + Number(a.monto), 0);
   const saldo = venta.estado === 'anulada' ? 0 : Math.max(0, total - pagado);
 
+  const abonosDetallados = abonos.map((a) => {
+    const montoRecibido = Number(a.monto);
+    const montoAplicado =
+      a.estado === 'anulado' ? 0 : (aplicadoPorAbono.get(a.id) ?? montoRecibido);
+    const excedente = a.estado === 'anulado' ? 0 : Math.max(0, montoRecibido - montoAplicado);
+    return {
+      id: a.id,
+      monto: montoRecibido,
+      montoRecibido,
+      montoAplicado,
+      excedente,
+      revisar: Boolean(a.revisar),
+      fecha: a.fecha,
+      metodoPago: a.metodoPago,
+      referencia: a.referencia,
+      tipo: a.tipo,
+      estado: a.estado,
+      motivoAnulacion: a.motivoAnulacion ?? null,
+      codigoComprobante: a.codigoComprobante ?? a.codigoProvisional ?? null,
+      comprobanteImagenUrl: a.comprobanteImagenUrl ?? null,
+    };
+  });
+
   return {
     id: venta.id,
     clienteNombre: cliente?.nombre ?? 'Consumidor final',
@@ -800,6 +838,8 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
     total,
     pagado,
     saldo,
+    revisar: Boolean(venta.revisar),
+    excedenteTotal: abonosDetallados.reduce((acc, a) => acc + a.excedente, 0),
     fecha: venta.fecha,
     estado: venta.estado,
     numeroCuotas: venta.numeroCuotas,
@@ -819,18 +859,165 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
       montoPagado: Number(c.montoPagado),
       estado: c.estado,
     })),
-    abonos: abonos.map((a) => ({
-      id: a.id,
-      monto: Number(a.monto),
-      fecha: a.fecha,
-      metodoPago: a.metodoPago,
-      referencia: a.referencia,
-      tipo: a.tipo,
-      estado: a.estado,
-      codigoComprobante: a.codigoComprobante ?? a.codigoProvisional ?? null,
-      comprobanteImagenUrl: a.comprobanteImagenUrl ?? null,
-    })),
+    abonos: abonosDetallados,
   };
+};
+
+export class ErrorComercioWeb extends Error {
+  constructor(
+    public readonly codigo:
+      | 'abono_no_disponible'
+      | 'abono_no_anulable'
+      | 'venta_anulada'
+      | 'ya_anulada',
+    public readonly mensaje: string,
+    public readonly estadoHttp = 409,
+  ) {
+    super(mensaje);
+  }
+}
+
+export const anularAbonoComercioWeb = async (
+  usuarioId: string,
+  abonoId: string,
+  motivo: string,
+  contextoControl?: ContextoControlMutacion,
+) => {
+  const ventaId = await obtenerBaseDatos().transaction(async (transaction) => {
+    await verificarControlMutacion(usuarioId, contextoControl, transaction);
+    const abono = await Abono.findOne({
+      where: { id: abonoId, usuarioId },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!abono) {
+      throw new ErrorComercioWeb('abono_no_disponible', 'El abono no está disponible', 404);
+    }
+    if (abono.tipo !== 'abono') {
+      throw new ErrorComercioWeb('abono_no_anulable', 'Solo se pueden anular abonos a cuotas');
+    }
+    const venta = await Venta.findOne({
+      where: { id: abono.ventaId, usuarioId },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!venta) {
+      throw new ErrorComercioWeb('abono_no_disponible', 'La venta asociada no está disponible', 404);
+    }
+    if (venta.estado === 'anulada') {
+      throw new ErrorComercioWeb('venta_anulada', 'No se puede anular un abono de una venta anulada');
+    }
+    if (abono.estado === 'anulado') {
+      return venta.id;
+    }
+
+    const ahora = new Date();
+    abono.estado = 'anulado';
+    abono.motivoAnulacion = motivo.trim();
+    abono.revisar = false;
+    abono.actualizadoEn = ahora;
+    await abono.save({ transaction });
+
+    await AbonoCuota.destroy({ where: { ventaId: venta.id, usuarioId }, transaction });
+
+    const cuotas = await Cuota.findAll({
+      where: { ventaId: venta.id, usuarioId },
+      order: [
+        ['numero', 'ASC'],
+        ['id', 'ASC'],
+      ],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    const abonosVigentes = await Abono.findAll({
+      where: { ventaId: venta.id, usuarioId, estado: 'vigente' },
+      order: [
+        ['creadoEn', 'ASC'],
+        ['id', 'ASC'],
+      ],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    for (const cuota of cuotas) {
+      cuota.montoPagado = 0;
+    }
+    for (const vigente of abonosVigentes) {
+      let restante = Number(vigente.monto);
+      for (const cuota of cuotas) {
+        const pendiente = Number(cuota.monto) - Number(cuota.montoPagado);
+        if (pendiente <= 0 || restante <= 0) continue;
+        const montoAplicado = Math.min(pendiente, restante);
+        await AbonoCuota.create(
+          {
+            id: randomUUID(),
+            usuarioId,
+            ventaId: venta.id,
+            abonoId: vigente.id,
+            cuotaId: cuota.id,
+            montoAplicado,
+            creadoEn: ahora,
+            actualizadoEn: ahora,
+          },
+          { transaction },
+        );
+        cuota.montoPagado = Number(cuota.montoPagado) + montoAplicado;
+        restante -= montoAplicado;
+      }
+      const sigueRevisar = restante > 0;
+      if (Boolean(vigente.revisar) !== sigueRevisar) {
+        vigente.revisar = sigueRevisar;
+        vigente.actualizadoEn = ahora;
+        await vigente.save({ transaction });
+      }
+    }
+
+    const usuario = await Usuario.findByPk(usuarioId, { transaction });
+    const hoy = fechaActualEnZona(usuario?.zonaHoraria ?? 'America/Guayaquil');
+    for (const cuota of cuotas) {
+      cuota.estado =
+        Number(cuota.montoPagado) >= Number(cuota.monto)
+          ? 'pagada'
+          : cuota.fechaVencimiento < hoy
+            ? 'vencida'
+            : Number(cuota.montoPagado) > 0
+              ? 'parcial'
+              : 'pendiente';
+      cuota.actualizadoEn = ahora;
+      await cuota.save({ transaction });
+    }
+
+    const totalPagado = abonosVigentes.reduce((s, a) => s + Number(a.monto), 0);
+    const saldoFinal = Math.max(0, Number(venta.total) - totalPagado);
+    const hayVencida = cuotas.some((cuota) => cuota.estado === 'vencida');
+    venta.estado =
+      saldoFinal === 0
+        ? 'pagada'
+        : hayVencida
+          ? 'vencida'
+          : totalPagado > 0
+            ? 'abonada'
+            : 'pendiente';
+    venta.revisar = totalPagado > Number(venta.total);
+    venta.actualizadoEn = ahora;
+    await venta.save({ transaction });
+
+    await registrarEventoAuditoriaSeguro({
+      actorId: usuarioId,
+      actorRol: 'MERCHANT',
+      accion: 'abono.anular_web',
+      entidad: 'abono',
+      entidadId: abono.id,
+      resultado: 'exito',
+      motivo: motivo.trim(),
+      metadatos: { ventaId: venta.id, sigueEnRevision: Boolean(venta.revisar) },
+      transaction,
+    });
+
+    return venta.id;
+  });
+
+  return obtenerDetalleVentaComercioWeb(usuarioId, ventaId);
 };
 
 export const listarEgresosComercioWeb = async (

@@ -5,6 +5,7 @@ import {
   crearRecordatorioSchema,
   cuotaIdParamsSchema,
 } from '../schemas/recordatorio.schema.js';
+import { validarSaldoVerificadoParaEnvio } from '../services/controlOperaciones.service.js';
 import {
   listarRecordatoriosPorCuota as listarServicio,
   registrarRecordatorioWhatsapp as registrarServicio,
@@ -28,6 +29,7 @@ export const registrarRecordatorio = async (
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
+    await validarSaldoVerificadoParaEnvio(identidad.usuarioId);
     const recordatorio = await registrarServicio(identidad.usuarioId, body.data.cuota_id);
     res.status(201).json({ recordatorio });
   } catch (error) {
