@@ -1,3 +1,5 @@
+import path from 'node:path';
+import compression from 'compression';
 import express from 'express';
 import helmet from 'helmet';
 
@@ -58,12 +60,31 @@ export const crearApp = (): express.Express => {
     }),
   );
   app.use(exigirHttps);
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.headers['x-no-compression']) {
+          return false;
+        }
+        // R-06: las imagenes y archivos binarios locales ya estan comprimidos
+        if (req.path.startsWith('/api/v1/uploads')) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    }),
+  );
   app.use(crearLimiteGlobal());
   app.use('/api/v1/sync', crearSyncRouter());
   app.use('/api/v1/abonos', crearAbonosRouter());
   app.use('/api/v1/productos', crearProductosRouter());
   if (usaAlmacenamientoLocalDesarrollo()) {
-    app.use('/api/v1/uploads', express.static(obtenerDirectorioUploadsLocal()));
+    // FASE 1: solo imagenes de catalogo son estaticas; comprobantes requieren sesion
+    app.use(
+      '/api/v1/uploads/productos',
+      express.static(path.join(obtenerDirectorioUploadsLocal(), 'productos')),
+    );
   }
   app.use(express.json());
   app.use('/api/v1/auth', crearAuthRouter());

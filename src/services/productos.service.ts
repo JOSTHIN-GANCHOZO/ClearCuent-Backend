@@ -49,6 +49,8 @@ export const listarProductos = async (
     busqueda?: string | undefined;
     estado: 'activos' | 'inactivos' | 'todos';
     categoria?: string | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
   },
 ) => {
   const where: Record<string, unknown> = { usuarioId };
@@ -63,6 +65,13 @@ export const listarProductos = async (
     ];
   }
 
+  const limite =
+    typeof filtros.limite === 'number' && filtros.limite > 0
+      ? Math.min(200, Math.floor(filtros.limite))
+      : undefined;
+  const pagina =
+    typeof filtros.pagina === 'number' && filtros.pagina > 0 ? Math.floor(filtros.pagina) : 1;
+
   const filas = await Producto.findAll({
     where,
     order: [
@@ -70,8 +79,60 @@ export const listarProductos = async (
       ['nombre', 'ASC'],
       ['id', 'ASC'],
     ],
+    ...(limite ? { limit: limite, offset: (pagina - 1) * limite } : {}),
   });
   return filas.map(serializarProducto);
+};
+
+export const listarProductosPaginado = async (
+  usuarioId: string,
+  filtros: {
+    busqueda?: string | undefined;
+    estado: 'activos' | 'inactivos' | 'todos';
+    categoria?: string | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
+  },
+) => {
+  const where: Record<string, unknown> = { usuarioId };
+  if (filtros.estado === 'activos') where.activo = true;
+  if (filtros.estado === 'inactivos') where.activo = false;
+  if (filtros.categoria?.trim()) where.categoria = filtros.categoria.trim();
+  if (filtros.busqueda?.trim()) {
+    const patron = `%${filtros.busqueda.trim()}%`;
+    where[Op.or as unknown as string] = [
+      { nombre: { [Op.iLike]: patron } },
+      { codigo: { [Op.iLike]: patron } },
+    ];
+  }
+
+  const limite =
+    typeof filtros.limite === 'number' && filtros.limite > 0
+      ? Math.min(200, Math.floor(filtros.limite))
+      : 50;
+  const pagina =
+    typeof filtros.pagina === 'number' && filtros.pagina > 0 ? Math.floor(filtros.pagina) : 1;
+
+  const { rows, count } = await Producto.findAndCountAll({
+    where,
+    order: [
+      ['activo', 'DESC'],
+      ['nombre', 'ASC'],
+      ['id', 'ASC'],
+    ],
+    limit: limite,
+    offset: (pagina - 1) * limite,
+  });
+
+  return {
+    productos: rows.map(serializarProducto),
+    paginacion: {
+      pagina,
+      limite,
+      totalRegistros: count,
+      totalPaginas: count === 0 ? 0 : Math.ceil(count / limite),
+    },
+  };
 };
 
 const verificarCodigoUnico = async (

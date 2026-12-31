@@ -16,6 +16,7 @@ import {
   eliminarProducto,
   importarProductos,
   listarProductos,
+  listarProductosPaginado,
   quitarImagenProducto,
   subirImagenProducto,
 } from '../services/productos.service.js';
@@ -36,6 +37,11 @@ export const listar = async (req: Request, res: Response, next: NextFunction): P
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
+    if (parsed.data.pagina !== undefined || parsed.data.limite !== undefined) {
+      const resultado = await listarProductosPaginado(identidad.usuarioId, parsed.data);
+      res.status(200).json(resultado);
+      return;
+    }
     const productos = await listarProductos(identidad.usuarioId, parsed.data);
     res.status(200).json({ productos });
   } catch (error) {

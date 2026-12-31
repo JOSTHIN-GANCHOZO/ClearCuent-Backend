@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Expo, type ExpoPushMessage } from 'expo-server-sdk';
 import cron from 'node-cron';
-import { QueryTypes } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { ConfigRecordatorio, Dispositivo, Recordatorio, Usuario } from '../models/index.js';
 
 const expo = new Expo();
+let pushEnCurso = false;
 
 const partesEnZona = (zonaHoraria: string): { hoy: string; hora: number } => {
   const ahora = new Date();
@@ -43,10 +44,22 @@ type CuotaCandidata = {
 
 // RF-41 CA1-CA6 / RF-44 CA1: resumen diario push por hora local de cada cuenta.
 export const procesarRecordatoriosPush = async (): Promise<void> => {
-  const usuarios = await Usuario.findAll({
-    attributes: ['id', 'zonaHoraria'],
-    where: { rol: 'MERCHANT' },
-  });
+  // R-09: evita ejecuciones superpuestas y filtra en SQL cuentas con dispositivo push activo
+  if (pushEnCurso) return;
+  pushEnCurso = true;
+  try {
+    const bd = obtenerBaseDatos();
+    const usuarios = await Usuario.findAll({
+      attributes: ['id', 'zonaHoraria'],
+      where: {
+        rol: 'MERCHANT',
+        [Op.and]: [
+          bd.literal(
+            'EXISTS (SELECT 1 FROM dispositivos d WHERE d.usuario_id = "Usuario".id AND d.revocado_en IS NULL AND d.token_expo IS NOT NULL)',
+          ),
+        ],
+      },
+    });
 
   for (const usuario of usuarios) {
     const dispositivo = await Dispositivo.findOne({
@@ -131,6 +144,9 @@ export const procesarRecordatoriosPush = async (): Promise<void> => {
       // Sin datos sensibles ni importes en logs (RNF-04).
       console.error('No fue posible enviar el resumen diario de recordatorios');
     }
+  }
+  } finally {
+    pushEnCurso = false;
   }
 };
 

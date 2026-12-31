@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import { QueryTypes, UniqueConstraintError, type Transaction } from 'sequelize';
+import { Op, QueryTypes, UniqueConstraintError, type Transaction } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { obtenerSecretoCursorSync } from '../config/entorno.js';
@@ -325,14 +325,23 @@ const procesarVentaCredito = async (
     );
   }
 
+  const itemIds = datos.items.map(({ id }) => id);
+  const cuotaIds = datos.cuotas.map(({ id }) => id);
+  // R-05: verificacion por lotes en lugar de N+1 findByPk por item y cuota
   const [itemsExistentes, cuotasExistentes, pagoInicialExistente] = await Promise.all([
-    Promise.all(datos.items.map(({ id }) => VentaItem.findByPk(id, { transaction }))),
-    Promise.all(datos.cuotas.map(({ id }) => Cuota.findByPk(id, { transaction }))),
-    datos.pago_inicial ? Abono.findByPk(datos.pago_inicial.id, { transaction }) : null,
+    itemIds.length > 0
+      ? VentaItem.findAll({ where: { id: { [Op.in]: itemIds } }, attributes: ['id'], transaction })
+      : Promise.resolve([]),
+    cuotaIds.length > 0
+      ? Cuota.findAll({ where: { id: { [Op.in]: cuotaIds } }, attributes: ['id'], transaction })
+      : Promise.resolve([]),
+    datos.pago_inicial
+      ? Abono.findByPk(datos.pago_inicial.id, { attributes: ['id'], transaction })
+      : Promise.resolve(null),
   ]);
   if (
-    itemsExistentes.some((item) => item !== null) ||
-    cuotasExistentes.some((cuota) => cuota !== null) ||
+    itemsExistentes.length > 0 ||
+    cuotasExistentes.length > 0 ||
     pagoInicialExistente !== null
   ) {
     // RF-05: la respuesta es idéntica aunque el UUID pertenezca a otro usuario.
@@ -571,11 +580,15 @@ const procesarVentaContado = async (
       'El identificador de la venta ya está en uso',
     );
   }
+  const itemIds = datos.items.map(({ id }) => id);
+  // R-05: verificacion por lotes para items de venta al contado
   const [itemsExistentes, pagoExistente] = await Promise.all([
-    Promise.all(datos.items.map(({ id }) => VentaItem.findByPk(id, { transaction }))),
-    Abono.findByPk(datos.pago.id, { transaction }),
+    itemIds.length > 0
+      ? VentaItem.findAll({ where: { id: { [Op.in]: itemIds } }, attributes: ['id'], transaction })
+      : Promise.resolve([]),
+    Abono.findByPk(datos.pago.id, { attributes: ['id'], transaction }),
   ]);
-  if (itemsExistentes.some((item) => item !== null) || pagoExistente !== null) {
+  if (itemsExistentes.length > 0 || pagoExistente !== null) {
     // RF-05: la respuesta es idéntica aunque el UUID pertenezca a otro usuario.
     return resultadoRechazado(
       operacion.id_operacion,
@@ -1799,103 +1812,136 @@ export const obtenerCambiosClientes = async (
   const cursor: Cursor = base.confirmado
     ? { ...base, snapshot: await obtenerSnapshot(), confirmado: false }
     : base;
+  // R-04 / FASE 2: Top-N pushdown por rama usando *_cursor_idx + materializacion tardia (<= limite+1 filas)
+  const filtroBase = cursor.ultimo
+    ? 'usuario_id=:usuarioId AND actualizado_en >= CAST(:ultimoActualizado AS timestamptz) AND actualizado_en <= CAST(:snapshot AS timestamptz)'
+    : 'usuario_id=:usuarioId AND actualizado_en <= CAST(:snapshot AS timestamptz)';
+  const filtroDesempate = (orden: number) =>
+    cursor.ultimo
+      ? `AND (actualizado_en, ${orden}, id) > (
+          CAST(:ultimoActualizado AS timestamptz),
+          CASE :ultimoTipo WHEN 'clientes' THEN 1 WHEN 'ventas' THEN 2 WHEN 'items' THEN 3
+            WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 WHEN 'abonos_cuotas' THEN 6
+            WHEN 'egresos' THEN 7 WHEN 'recordatorios' THEN 8 WHEN 'config_recordatorios' THEN 9 ELSE 10 END,
+          CAST(:ultimoId AS uuid))`
+      : '';
   // PostgreSQL conserva microsegundos y JavaScript Date no. El cursor y la comparación
   // usan texto UTC de seis decimales para no repetir ni saltar la fila límite.
   const filas = await obtenerBaseDatos().query<CambioFila>(
-    `WITH cambios AS (
-       SELECT id, actualizado_en, 'clientes'::text AS tipo_entidad, 1 AS orden,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'nombre',nombre,'telefono',telefono,
-           'direccion',direccion,'notas',notas,'recordatorios_activos',recordatorios_activos,
-           'limite_credito',limite_credito,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP})) AS registro
-       FROM clientes WHERE usuario_id=:usuarioId
+    `WITH claves AS (
+       (SELECT id, actualizado_en, 'clientes'::text AS tipo_entidad, 1 AS orden FROM clientes WHERE ${filtroBase} ${filtroDesempate(1)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'ventas', 2,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'cliente_id',cliente_id,'modalidad',modalidad,
-           'total',total,'fecha',fecha,'numero_cuotas',numero_cuotas,'frecuencia',frecuencia,'estado',estado,
-           'motivo_anulacion',motivo_anulacion,'revisar',revisar,'codigo_comprobante',codigo_comprobante,
-           'codigo_provisional',codigo_provisional,'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM ventas WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'ventas', 2 FROM ventas WHERE ${filtroBase} ${filtroDesempate(2)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'items', 3,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'venta_id',venta_id,'producto_id',producto_id,
-           'concepto',concepto,'cantidad',cantidad,'precio_unitario',precio_unitario,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM venta_items WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'items', 3 FROM venta_items WHERE ${filtroBase} ${filtroDesempate(3)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'cuotas', 4,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'venta_id',venta_id,'numero',numero,
-           'fecha_vencimiento',fecha_vencimiento,'monto',monto,'monto_pagado',monto_pagado,'estado',estado,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM cuotas WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'cuotas', 4 FROM cuotas WHERE ${filtroBase} ${filtroDesempate(4)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'abonos', 5,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'venta_id',venta_id,'monto',monto,'fecha',fecha,
-           'metodo_pago',metodo_pago,'referencia',referencia,'tipo',tipo,'revisar',revisar,
-           'codigo_comprobante',codigo_comprobante,'codigo_provisional',codigo_provisional,
-           'comprobante_imagen_url',comprobante_imagen_url,'estado',estado,
-           'motivo_anulacion',motivo_anulacion,'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM abonos WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'abonos', 5 FROM abonos WHERE ${filtroBase} ${filtroDesempate(5)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'abonos_cuotas', 6,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'venta_id',venta_id,'abono_id',abono_id,
-           'cuota_id',cuota_id,'monto_aplicado',monto_aplicado,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM abonos_cuotas WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'abonos_cuotas', 6 FROM abonos_cuotas WHERE ${filtroBase} ${filtroDesempate(6)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'egresos', 7,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'tipo',tipo,'concepto',concepto,
-           'monto',monto,'fecha',fecha,'estado',estado,'motivo_anulacion',motivo_anulacion,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM egresos WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'egresos', 7 FROM egresos WHERE ${filtroBase} ${filtroDesempate(7)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'recordatorios', 8,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'cuota_id',cuota_id,
-           'fecha_envio',to_char(fecha_envio AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'canal',canal,'estado',estado,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM recordatorios WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'recordatorios', 8 FROM recordatorios WHERE ${filtroBase} ${filtroDesempate(8)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'config_recordatorios', 9,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'dias_antes',dias_antes,
-           'aviso_dia_vencimiento',aviso_dia_vencimiento,'frecuencia_mora',frecuencia_mora,
-           'max_recordatorios',max_recordatorios,'hora_envio',to_char(hora_envio, 'HH24:MI'),
-           'plantilla_mensaje',plantilla_mensaje,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM config_recordatorios WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'config_recordatorios', 9 FROM config_recordatorios WHERE ${filtroBase} ${filtroDesempate(9)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
        UNION ALL
-       SELECT id, actualizado_en, 'productos', 10,
-         jsonb_build_object('id',id,'usuario_id',usuario_id,'codigo',codigo,'nombre',nombre,'precio',precio,
-           'precio_costo',precio_costo,'categoria',categoria,'activo',activo,'imagen_url',imagen_url,
-           'stock',stock,'stock_minimo',stock_minimo,
-           'creado_en',to_char(creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
-           'actualizado_en',to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
-       FROM productos WHERE usuario_id=:usuarioId
+       (SELECT id, actualizado_en, 'productos', 10 FROM productos WHERE ${filtroBase} ${filtroDesempate(10)} ORDER BY actualizado_en ASC, id ASC LIMIT :limite)
+     ),
+     pagina AS (
+       SELECT id, actualizado_en, tipo_entidad, orden
+       FROM claves
+       ORDER BY actualizado_en ASC, orden ASC, id ASC
+       LIMIT :limite
      )
-     SELECT id, tipo_entidad, to_char(actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}) AS actualizado_en, registro
-     FROM cambios
-     WHERE actualizado_en <= CAST(:snapshot AS timestamptz)
-       ${
-         cursor.ultimo
-           ? `AND (actualizado_en, orden, id) > (
-         CAST(:ultimoActualizado AS timestamptz),
-         CASE :ultimoTipo WHEN 'clientes' THEN 1 WHEN 'ventas' THEN 2 WHEN 'items' THEN 3
-           WHEN 'cuotas' THEN 4 WHEN 'abonos' THEN 5 WHEN 'abonos_cuotas' THEN 6
-           WHEN 'egresos' THEN 7 WHEN 'recordatorios' THEN 8 WHEN 'config_recordatorios' THEN 9 ELSE 10 END,
-         CAST(:ultimoId AS uuid))`
-           : ''
-       }
-     ORDER BY actualizado_en ASC, orden ASC, id ASC
-     LIMIT :limite`,
+     SELECT
+       p.id,
+       p.tipo_entidad,
+       to_char(p.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}) AS actualizado_en,
+       CASE p.tipo_entidad
+         WHEN 'clientes' THEN (
+           SELECT jsonb_build_object('id',c.id,'usuario_id',c.usuario_id,'nombre',c.nombre,'telefono',c.telefono,
+             'direccion',c.direccion,'notas',c.notas,'recordatorios_activos',c.recordatorios_activos,
+             'limite_credito',c.limite_credito,
+             'creado_en',to_char(c.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(c.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM clientes c WHERE c.id = p.id
+         )
+         WHEN 'ventas' THEN (
+           SELECT jsonb_build_object('id',v.id,'usuario_id',v.usuario_id,'cliente_id',v.cliente_id,'modalidad',v.modalidad,
+             'total',v.total,'fecha',v.fecha,'numero_cuotas',v.numero_cuotas,'frecuencia',v.frecuencia,'estado',v.estado,
+             'motivo_anulacion',v.motivo_anulacion,'revisar',v.revisar,'codigo_comprobante',v.codigo_comprobante,
+             'codigo_provisional',v.codigo_provisional,'creado_en',to_char(v.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(v.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM ventas v WHERE v.id = p.id
+         )
+         WHEN 'items' THEN (
+           SELECT jsonb_build_object('id',i.id,'usuario_id',i.usuario_id,'venta_id',i.venta_id,'producto_id',i.producto_id,
+             'concepto',i.concepto,'cantidad',i.cantidad,'precio_unitario',i.precio_unitario,
+             'creado_en',to_char(i.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(i.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM venta_items i WHERE i.id = p.id
+         )
+         WHEN 'cuotas' THEN (
+           SELECT jsonb_build_object('id',q.id,'usuario_id',q.usuario_id,'venta_id',q.venta_id,'numero',q.numero,
+             'fecha_vencimiento',q.fecha_vencimiento,'monto',q.monto,'monto_pagado',q.monto_pagado,'estado',q.estado,
+             'creado_en',to_char(q.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(q.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM cuotas q WHERE q.id = p.id
+         )
+         WHEN 'abonos' THEN (
+           SELECT jsonb_build_object('id',a.id,'usuario_id',a.usuario_id,'venta_id',a.venta_id,'monto',a.monto,'fecha',a.fecha,
+             'metodo_pago',a.metodo_pago,'referencia',a.referencia,'tipo',a.tipo,'revisar',a.revisar,
+             'codigo_comprobante',a.codigo_comprobante,'codigo_provisional',a.codigo_provisional,
+             'comprobante_imagen_url',CASE WHEN a.comprobante_imagen_clave IS NOT NULL OR a.comprobante_imagen_url IS NOT NULL THEN '/api/v1/abonos/' || a.id || '/comprobante-imagen' ELSE NULL END,
+             'estado',a.estado,'motivo_anulacion',a.motivo_anulacion,
+             'creado_en',to_char(a.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(a.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM abonos a WHERE a.id = p.id
+         )
+         WHEN 'abonos_cuotas' THEN (
+           SELECT jsonb_build_object('id',ac.id,'usuario_id',ac.usuario_id,'venta_id',ac.venta_id,'abono_id',ac.abono_id,
+             'cuota_id',ac.cuota_id,'monto_aplicado',ac.monto_aplicado,
+             'creado_en',to_char(ac.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(ac.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM abonos_cuotas ac WHERE ac.id = p.id
+         )
+         WHEN 'egresos' THEN (
+           SELECT jsonb_build_object('id',e.id,'usuario_id',e.usuario_id,'tipo',e.tipo,'concepto',e.concepto,
+             'monto',e.monto,'fecha',e.fecha,'estado',e.estado,'motivo_anulacion',e.motivo_anulacion,
+             'creado_en',to_char(e.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(e.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM egresos e WHERE e.id = p.id
+         )
+         WHEN 'recordatorios' THEN (
+           SELECT jsonb_build_object('id',r.id,'usuario_id',r.usuario_id,'cuota_id',r.cuota_id,
+             'fecha_envio',to_char(r.fecha_envio AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'canal',r.canal,'estado',r.estado,
+             'creado_en',to_char(r.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(r.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM recordatorios r WHERE r.id = p.id
+         )
+         WHEN 'config_recordatorios' THEN (
+           SELECT jsonb_build_object('id',cr.id,'usuario_id',cr.usuario_id,'dias_antes',cr.dias_antes,
+             'aviso_dia_vencimiento',cr.aviso_dia_vencimiento,'frecuencia_mora',cr.frecuencia_mora,
+             'max_recordatorios',cr.max_recordatorios,'hora_envio',to_char(cr.hora_envio, 'HH24:MI'),
+             'plantilla_mensaje',cr.plantilla_mensaje,
+             'creado_en',to_char(cr.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(cr.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM config_recordatorios cr WHERE cr.id = p.id
+         )
+         ELSE (
+           SELECT jsonb_build_object('id',pr.id,'usuario_id',pr.usuario_id,'codigo',pr.codigo,'nombre',pr.nombre,'precio',pr.precio,
+             'precio_costo',pr.precio_costo,'categoria',pr.categoria,'activo',pr.activo,'imagen_url',pr.imagen_url,
+             'stock',pr.stock,'stock_minimo',pr.stock_minimo,
+             'creado_en',to_char(pr.creado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}),
+             'actualizado_en',to_char(pr.actualizado_en AT TIME ZONE 'UTC', ${FORMATO_TIMESTAMP}))
+           FROM productos pr WHERE pr.id = p.id
+         )
+       END AS registro
+     FROM pagina p
+     ORDER BY p.actualizado_en ASC, p.orden ASC, p.id ASC`,
     {
       replacements: {
         usuarioId,

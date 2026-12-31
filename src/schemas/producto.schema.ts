@@ -94,6 +94,8 @@ export const listarProductosQuerySchema = z
     busqueda: z.string().trim().max(120).optional(),
     estado: z.enum(['activos', 'inactivos', 'todos']).default('todos'),
     categoria: z.string().trim().max(80).optional(),
+    pagina: z.coerce.number().int().min(1).optional(),
+    limite: z.coerce.number().int().min(1).max(200).optional(),
   })
   .strict();
 
