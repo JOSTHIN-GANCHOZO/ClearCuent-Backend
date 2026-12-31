@@ -1,6 +1,7 @@
-import { Op } from 'sequelize';
+import { QueryTypes } from 'sequelize';
 
-import { Abono, Egreso, Usuario, Venta } from '../models/index.js';
+import { obtenerBaseDatos } from '../config/baseDatos.js';
+import { Usuario } from '../models/index.js';
 
 export type PeriodoEstadisticasAdmin = 'diario' | 'semanal' | 'mensual';
 
@@ -72,6 +73,25 @@ export interface ListaCuentasAdmin {
 }
 
 const ZONA_HORARIA = 'America/Guayaquil' as const;
+const TTL_CACHE_ADMIN_MS = 60_000;
+
+type EntradaCacheAdmin<T> = {
+  expiraEn: number;
+  valor: T;
+};
+
+const cacheEstadisticasAdmin = new Map<
+  PeriodoEstadisticasAdmin,
+  EntradaCacheAdmin<EstadisticasRegistrosAdmin>
+>();
+let cachePilotoAdmin: EntradaCacheAdmin<MetricasPilotoAdmin> | null = null;
+
+const usaCacheAdmin = (): boolean => process.env.NODE_ENV !== 'test';
+
+export const limpiarCacheAdmin = (): void => {
+  cacheEstadisticasAdmin.clear();
+  cachePilotoAdmin = null;
+};
 
 const formateadorFechaGuayaquil = new Intl.DateTimeFormat('en-CA', {
   timeZone: ZONA_HORARIA,
@@ -160,6 +180,14 @@ export const obtenerResumenAdmin = async (): Promise<ResumenAdmin> => {
 export const obtenerEstadisticasRegistrosAdmin = async (
   periodo: PeriodoEstadisticasAdmin,
 ): Promise<EstadisticasRegistrosAdmin> => {
+  const ahoraMs = Date.now();
+  if (usaCacheAdmin()) {
+    const enCache = cacheEstadisticasAdmin.get(periodo);
+    if (enCache && enCache.expiraEn > ahoraMs) {
+      return enCache.valor;
+    }
+  }
+
   const hoyLocal = obtenerFechaLocal(new Date());
   const puntos = construirVentanas(periodo, hoyLocal);
   const desde = puntos[0]?.inicio ?? hoyLocal;
@@ -168,22 +196,25 @@ export const obtenerEstadisticasRegistrosAdmin = async (
   const desdeUtc = new Date(`${desde}T00:00:00.000-05:00`);
   const hastaUtc = new Date(`${hasta}T23:59:59.999-05:00`);
 
-  const registros = await Usuario.findAll({
-    attributes: ['creadoEn'],
-    where: {
-      rol: 'MERCHANT',
-      esCuentaPrueba: false,
-      creadoEn: {
-        [Op.between]: [desdeUtc, hastaUtc],
-      },
+  // R-08: agrupacion SQL por fecha local en lugar de cargar todos los usuarios en memoria
+  const filas = await obtenerBaseDatos().query<{ fecha: string; total: number }>(
+    `SELECT
+       to_char(creado_en AT TIME ZONE :zona, 'YYYY-MM-DD') AS fecha,
+       COUNT(*)::int AS total
+     FROM usuarios
+     WHERE rol = 'MERCHANT'
+       AND es_cuenta_prueba = false
+       AND creado_en BETWEEN :desdeUtc AND :hastaUtc
+     GROUP BY 1`,
+    {
+      replacements: { zona: ZONA_HORARIA, desdeUtc, hastaUtc },
+      type: QueryTypes.SELECT,
     },
-    raw: true,
-  });
+  );
 
   const conteoPorDia = new Map<string, number>();
-  for (const registro of registros) {
-    const fechaDia = obtenerFechaLocal(new Date(registro.creadoEn));
-    conteoPorDia.set(fechaDia, (conteoPorDia.get(fechaDia) ?? 0) + 1);
+  for (const fila of filas) {
+    conteoPorDia.set(fila.fecha, Number(fila.total));
   }
 
   if (periodo === 'diario') {
@@ -199,13 +230,20 @@ export const obtenerEstadisticasRegistrosAdmin = async (
     }
   }
 
-  return {
+  const resultado: EstadisticasRegistrosAdmin = {
     periodo,
     zona: ZONA_HORARIA,
     desde,
     hasta,
     puntos,
   };
+  if (usaCacheAdmin()) {
+    cacheEstadisticasAdmin.set(periodo, {
+      expiraEn: ahoraMs + TTL_CACHE_ADMIN_MS,
+      valor: resultado,
+    });
+  }
+  return resultado;
 };
 
 export const listarCuentasAdmin = async (
@@ -349,6 +387,11 @@ export const calcularMetricasPiloto = (
 };
 
 export const obtenerMetricasPilotoAdmin = async (): Promise<MetricasPilotoAdmin> => {
+  const ahoraMs = Date.now();
+  if (usaCacheAdmin() && cachePilotoAdmin && cachePilotoAdmin.expiraEn > ahoraMs) {
+    return cachePilotoAdmin.valor;
+  }
+
   const comerciantes = await Usuario.findAll({
     where: { rol: 'MERCHANT' },
     attributes: ['id', 'esCuentaPrueba', 'creadoEn'],
@@ -357,35 +400,34 @@ export const obtenerMetricasPilotoAdmin = async (): Promise<MetricasPilotoAdmin>
 
   const idsValidos = comerciantes.filter((c) => !c.esCuentaPrueba).map((c) => c.id);
   if (idsValidos.length === 0) {
-    return calcularMetricasPiloto(comerciantes, []);
+    const vacio = calcularMetricasPiloto(comerciantes, []);
+    if (usaCacheAdmin()) {
+      cachePilotoAdmin = { expiraEn: ahoraMs + TTL_CACHE_ADMIN_MS, valor: vacio };
+    }
+    return vacio;
   }
 
+  const bd = obtenerBaseDatos();
+  // R-08: DISTINCT en PostgreSQL para evitar transferir operaciones repetidas del mismo dia
   const [ventas, abonos, egresos] = await Promise.all([
-    Venta.findAll({
-      attributes: ['usuarioId', 'fecha'],
-      where: {
-        usuarioId: { [Op.in]: idsValidos },
-        estado: { [Op.ne]: 'anulada' },
-      },
-      raw: true,
-    }),
-    Abono.findAll({
-      attributes: ['usuarioId', 'fecha'],
-      where: {
-        usuarioId: { [Op.in]: idsValidos },
-        estado: 'vigente',
-        tipo: 'abono',
-      },
-      raw: true,
-    }),
-    Egreso.findAll({
-      attributes: ['usuarioId', 'fecha'],
-      where: {
-        usuarioId: { [Op.in]: idsValidos },
-        estado: 'vigente',
-      },
-      raw: true,
-    }),
+    bd.query<{ usuarioId: string; fecha: string }>(
+      `SELECT DISTINCT usuario_id AS "usuarioId", fecha::text AS fecha
+       FROM ventas
+       WHERE usuario_id IN (:idsValidos) AND estado <> 'anulada'`,
+      { replacements: { idsValidos }, type: QueryTypes.SELECT },
+    ),
+    bd.query<{ usuarioId: string; fecha: string }>(
+      `SELECT DISTINCT usuario_id AS "usuarioId", fecha::text AS fecha
+       FROM abonos
+       WHERE usuario_id IN (:idsValidos) AND estado = 'vigente' AND tipo = 'abono'`,
+      { replacements: { idsValidos }, type: QueryTypes.SELECT },
+    ),
+    bd.query<{ usuarioId: string; fecha: string }>(
+      `SELECT DISTINCT usuario_id AS "usuarioId", fecha::text AS fecha
+       FROM egresos
+       WHERE usuario_id IN (:idsValidos) AND estado = 'vigente'`,
+      { replacements: { idsValidos }, type: QueryTypes.SELECT },
+    ),
   ]);
 
   const operaciones: EntradaOperacionPiloto[] = [
@@ -394,5 +436,9 @@ export const obtenerMetricasPilotoAdmin = async (): Promise<MetricasPilotoAdmin>
     ...egresos.map((e) => ({ usuarioId: e.usuarioId, fecha: e.fecha, esVenta: false })),
   ];
 
-  return calcularMetricasPiloto(comerciantes, operaciones);
+  const resultado = calcularMetricasPiloto(comerciantes, operaciones);
+  if (usaCacheAdmin()) {
+    cachePilotoAdmin = { expiraEn: ahoraMs + TTL_CACHE_ADMIN_MS, valor: resultado };
+  }
+  return resultado;
 };

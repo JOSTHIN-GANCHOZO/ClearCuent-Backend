@@ -1,7 +1,10 @@
 import cron from 'node-cron';
+import { Op } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import { Usuario } from '../models/index.js';
+
+let actualizacionEnCurso = false;
 
 const fechaActualEnZona = (zonaHoraria: string): string => {
   const partes = new Intl.DateTimeFormat('en-CA', {
@@ -17,10 +20,22 @@ const fechaActualEnZona = (zonaHoraria: string): string => {
 
 // RF-24 CA2/CA3/CA6: el servidor recalcula vencimientos por zona horaria cada hora.
 export const actualizarVencimientos = async (): Promise<void> => {
-  const usuarios = await Usuario.findAll({
-    attributes: ['id', 'zonaHoraria'],
-    where: { rol: 'MERCHANT' },
-  });
+  // R-09: evita ejecuciones superpuestas y filtra en SQL comerciantes con creditos abiertos
+  if (actualizacionEnCurso) return;
+  actualizacionEnCurso = true;
+  try {
+    const bd = obtenerBaseDatos();
+    const usuarios = await Usuario.findAll({
+      attributes: ['id', 'zonaHoraria'],
+      where: {
+        rol: 'MERCHANT',
+        [Op.and]: [
+          bd.literal(
+            `EXISTS (SELECT 1 FROM ventas v WHERE v.usuario_id = "Usuario".id AND v.modalidad = 'credito' AND v.estado IN ('pendiente', 'abonada', 'vencida'))`,
+          ),
+        ],
+      },
+    });
 
   for (const usuario of usuarios) {
     const hoy = fechaActualEnZona(usuario.zonaHoraria);
@@ -72,6 +87,9 @@ export const actualizarVencimientos = async (): Promise<void> => {
         { replacements: { usuarioId: usuario.id }, transaction },
       );
     });
+  }
+  } finally {
+    actualizacionEnCurso = false;
   }
 };
 

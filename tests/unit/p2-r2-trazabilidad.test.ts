@@ -5,6 +5,7 @@ jest.unstable_mockModule('../../src/services/auditoria.service.js', () => ({
   registrarEventoAuditoriaSeguro: mockRegistrarAuditoria,
 }));
 jest.unstable_mockModule('@aws-sdk/client-s3', () => ({
+  GetObjectCommand: class {},
   PutObjectCommand: class {},
   DeleteObjectCommand: class {},
   S3Client: class {

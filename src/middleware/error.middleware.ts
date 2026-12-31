@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 
+import { esProduccion } from '../config/entorno.js';
 import { ErrorAuth } from '../services/auth.service.js';
 import { ErrorCliente } from '../services/clientes.service.js';
 import { ErrorControlOperaciones } from '../services/controlOperaciones.service.js';
@@ -231,7 +232,12 @@ export const manejarErrores = (
   }
 
   // RNF-04: el detalle técnico no se expone ni incluye datos de la solicitud.
-  console.error('Error interno no controlado');
+  if (!esProduccion() && process.env.NODE_ENV !== 'test') {
+    const tipoError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    console.error(`Error interno no controlado [${_req.method} ${_req.path}] -> ${tipoError}`);
+  } else {
+    console.error('Error interno no controlado');
+  }
   res.status(500).json({
     error: {
       codigo: 'error_interno',

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Op } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 
 import { obtenerBaseDatos } from '../config/baseDatos.js';
 import {
@@ -41,121 +41,91 @@ export const obtenerResumenComercioWeb = async (usuarioId: string) => {
   const usuario = await Usuario.findByPk(usuarioId, { attributes: ['zonaHoraria'] });
   const hoy = formatearYmdZona(new Date(), usuario?.zonaHoraria ?? 'America/Guayaquil');
   const inicioMes = `${hoy.slice(0, 7)}-01`;
+  const bd = obtenerBaseDatos();
 
-  const [ventasMes, ventasCredito, egresosMes, totalClientes] = await Promise.all([
-    Venta.findAll({
-      attributes: ['total', 'estado'],
-      where: {
-        usuarioId,
-        estado: { [Op.ne]: 'anulada' },
-        fecha: { [Op.gte]: inicioMes },
-      },
-      raw: true,
-    }),
-    Venta.findAll({
-      attributes: ['id', 'total', 'estado'],
-      where: {
-        usuarioId,
-        modalidad: 'credito',
-        estado: { [Op.in]: ['pendiente', 'abonada', 'vencida'] },
-      },
-      raw: true,
-    }),
-    Egreso.findAll({
-      attributes: ['monto', 'tipo'],
-      where: {
-        usuarioId,
-        estado: 'vigente',
-        fecha: { [Op.gte]: inicioMes },
-      },
-      raw: true,
-    }),
-    Cliente.count({ where: { usuarioId } }),
-  ]);
+  // R-03: agregaciones SQL en lugar de cargar todas las filas de ventas, egresos y abonos
+  const [[ventasMesFila], [egresosMesFila], [carteraFila], totalClientes, cuotasProximas] =
+    await Promise.all([
+      bd.query<{ total: string | number }>(
+        `SELECT COALESCE(SUM(total), 0)::bigint AS total
+         FROM ventas
+         WHERE usuario_id = :usuarioId AND estado <> 'anulada' AND fecha >= :inicioMes`,
+        { replacements: { usuarioId, inicioMes }, type: QueryTypes.SELECT },
+      ),
+      bd.query<{ total: string | number }>(
+        `SELECT COALESCE(SUM(monto), 0)::bigint AS total
+         FROM egresos
+         WHERE usuario_id = :usuarioId AND estado = 'vigente' AND fecha >= :inicioMes`,
+        { replacements: { usuarioId, inicioMes }, type: QueryTypes.SELECT },
+      ),
+      bd.query<{ creditos_activos: number; saldo_por_cobrar: string | number }>(
+        `SELECT
+           COUNT(*)::int AS creditos_activos,
+           COALESCE(SUM(GREATEST(0, v.total - COALESCE(a.pagado, 0))), 0)::bigint AS saldo_por_cobrar
+         FROM ventas v
+         LEFT JOIN (
+           SELECT venta_id, SUM(monto)::bigint AS pagado
+           FROM abonos
+           WHERE usuario_id = :usuarioId AND estado = 'vigente'
+           GROUP BY venta_id
+         ) a ON a.venta_id = v.id
+         WHERE v.usuario_id = :usuarioId
+           AND v.modalidad = 'credito'
+           AND v.estado IN ('pendiente', 'abonada', 'vencida')`,
+        { replacements: { usuarioId }, type: QueryTypes.SELECT },
+      ),
+      Cliente.count({ where: { usuarioId } }),
+      bd.query<{
+        id: string;
+        ventaId: string;
+        numero: number;
+        fechaVencimiento: string;
+        monto: string | number;
+        montoPagado: string | number;
+        estado: string;
+        clienteNombre: string;
+      }>(
+        `SELECT
+           q.id,
+           q.venta_id AS "ventaId",
+           q.numero,
+           q.fecha_vencimiento AS "fechaVencimiento",
+           q.monto,
+           q.monto_pagado AS "montoPagado",
+           q.estado,
+           COALESCE(c.nombre, 'Cliente') AS "clienteNombre"
+         FROM cuotas q
+         INNER JOIN ventas v ON v.id = q.venta_id AND v.usuario_id = :usuarioId
+         LEFT JOIN clientes c ON c.id = v.cliente_id AND c.usuario_id = :usuarioId
+         WHERE q.usuario_id = :usuarioId
+           AND q.estado IN ('pendiente', 'parcial', 'vencida')
+           AND v.modalidad = 'credito'
+           AND v.estado IN ('pendiente', 'abonada', 'vencida')
+         ORDER BY q.fecha_vencimiento ASC, q.numero ASC
+         LIMIT 8`,
+        { replacements: { usuarioId }, type: QueryTypes.SELECT },
+      ),
+    ]);
 
-  const idsCredito = ventasCredito.map((v) => v.id);
-  const [abonosCredito, cuotasProximas] =
-    idsCredito.length > 0
-      ? await Promise.all([
-          Abono.findAll({
-            attributes: ['ventaId', 'monto'],
-            where: {
-              usuarioId,
-              ventaId: { [Op.in]: idsCredito },
-              estado: 'vigente',
-            },
-            raw: true,
-          }),
-          Cuota.findAll({
-            attributes: ['id', 'ventaId', 'numero', 'fechaVencimiento', 'monto', 'montoPagado', 'estado'],
-            where: {
-              usuarioId,
-              ventaId: { [Op.in]: idsCredito },
-              estado: { [Op.in]: ['pendiente', 'parcial', 'vencida'] },
-            },
-            order: [
-              ['fechaVencimiento', 'ASC'],
-              ['numero', 'ASC'],
-            ],
-            limit: 8,
-            raw: true,
-          }),
-        ])
-      : [[], []];
-
-  const pagadoPorVenta = new Map<string, number>();
-  for (const a of abonosCredito) {
-    pagadoPorVenta.set(a.ventaId, (pagadoPorVenta.get(a.ventaId) ?? 0) + Number(a.monto));
-  }
-
-  let saldoPorCobrar = 0;
-  for (const v of ventasCredito) {
-    const pagado = pagadoPorVenta.get(v.id) ?? 0;
-    saldoPorCobrar += Math.max(0, Number(v.total) - pagado);
-  }
-
-  const totalVentasMes = ventasMes.reduce((acc, v) => acc + Number(v.total), 0);
-  const totalEgresosMes = egresosMes.reduce((acc, e) => acc + Number(e.monto), 0);
-
-  const idsVentasCuotas = [...new Set(cuotasProximas.map((c) => c.ventaId))];
-  const ventasDeCuotas =
-    idsVentasCuotas.length > 0
-      ? await Venta.findAll({
-          attributes: ['id', 'clienteId'],
-          where: { usuarioId, id: { [Op.in]: idsVentasCuotas } },
-          raw: true,
-        })
-      : [];
-  const idsClientes = [
-    ...new Set(ventasDeCuotas.map((v) => v.clienteId).filter((id): id is string => Boolean(id))),
-  ];
-  const clientesCuotas =
-    idsClientes.length > 0
-      ? await Cliente.findAll({
-          attributes: ['id', 'nombre'],
-          where: { usuarioId, id: { [Op.in]: idsClientes } },
-          raw: true,
-        })
-      : [];
-
-  const nombreClienteMap = new Map(clientesCuotas.map((c) => [c.id, c.nombre]));
-  const clientePorVenta = new Map(ventasDeCuotas.map((v) => [v.id, v.clienteId]));
+  const totalVentasMes = Number(ventasMesFila?.total ?? 0);
+  const totalEgresosMes = Number(egresosMesFila?.total ?? 0);
+  const saldoPorCobrar = Number(carteraFila?.saldo_por_cobrar ?? 0);
+  const creditosActivos = Number(carteraFila?.creditos_activos ?? 0);
 
   return {
     totalVentasMes,
     totalEgresosMes,
     balanceMes: totalVentasMes - totalEgresosMes,
     saldoPorCobrar,
-    creditosActivos: ventasCredito.length,
+    creditosActivos,
     totalClientes,
     hoy,
     proximasCuotas: cuotasProximas.map((c) => {
-      const clienteId = clientePorVenta.get(c.ventaId);
       const saldoCuota = Math.max(0, Number(c.monto) - Number(c.montoPagado));
       return {
         id: c.id,
         ventaId: c.ventaId,
-        clienteNombre: (clienteId ? nombreClienteMap.get(clienteId) : null) ?? 'Cliente',
+        clienteNombre: c.clienteNombre || 'Cliente',
         numero: c.numero,
         fechaVencimiento: c.fechaVencimiento,
         saldo: saldoCuota,
@@ -165,126 +135,159 @@ export const obtenerResumenComercioWeb = async (usuarioId: string) => {
   };
 };
 
-export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: string) => {
+export const listarClientesComercioWebPaginado = async (
+  usuarioId: string,
+  filtros: {
+    busqueda?: string | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
+  },
+) => {
   const where: Record<string, unknown> = { usuarioId };
-  if (busqueda?.trim()) {
+  if (filtros.busqueda?.trim()) {
     where[Op.or as unknown as string] = [
-      { nombre: { [Op.iLike]: `%${busqueda.trim()}%` } },
-      { telefono: { [Op.iLike]: `%${busqueda.trim()}%` } },
+      { nombre: { [Op.iLike]: `%${filtros.busqueda.trim()}%` } },
+      { telefono: { [Op.iLike]: `%${filtros.busqueda.trim()}%` } },
     ];
   }
 
-  const [usuario, clientes, ventasActivas, ventasCreditoTodas] = await Promise.all([
+  const tienePaginacion = filtros.pagina !== undefined || filtros.limite !== undefined;
+  const limite = tienePaginacion
+    ? Math.min(200, Math.max(1, Math.floor(filtros.limite ?? 50)))
+    : undefined;
+  const pagina = Math.max(1, Math.floor(filtros.pagina ?? 1));
+
+  const [usuario, resultadoClientes] = await Promise.all([
     Usuario.findByPk(usuarioId, { attributes: ['zonaHoraria'] }),
-    Cliente.findAll({
-      where,
-      order: [
-        ['nombre', 'ASC'],
-        ['id', 'ASC'],
-      ],
-      raw: true,
-    }),
-    Venta.findAll({
-      attributes: ['id', 'clienteId', 'total'],
-      where: {
-        usuarioId,
-        modalidad: 'credito',
-        estado: { [Op.in]: ['pendiente', 'abonada', 'vencida'] },
-      },
-      raw: true,
-    }),
-    Venta.findAll({
-      attributes: ['id', 'clienteId', 'estado'],
-      where: {
-        usuarioId,
-        modalidad: 'credito',
-        estado: { [Op.ne]: 'anulada' },
-      },
-      raw: true,
-    }),
-  ]);
-
-  const idsVentas = ventasActivas.map((v) => v.id);
-  const idsVentasCredito = ventasCreditoTodas.map((v) => v.id);
-  const [abonos, cuotasCredito] = await Promise.all([
-    idsVentas.length > 0
-      ? Abono.findAll({
-          attributes: ['ventaId', 'monto'],
-          where: { usuarioId, ventaId: { [Op.in]: idsVentas }, estado: 'vigente' },
+    limite
+      ? Cliente.findAndCountAll({
+          where,
+          order: [
+            ['nombre', 'ASC'],
+            ['id', 'ASC'],
+          ],
+          limit: limite,
+          offset: (pagina - 1) * limite,
           raw: true,
         })
-      : [],
-    idsVentasCredito.length > 0
-      ? Cuota.findAll({
-          attributes: ['ventaId', 'estado', 'fechaVencimiento', 'actualizadoEn'],
-          where: { usuarioId, ventaId: { [Op.in]: idsVentasCredito } },
+      : Cliente.findAll({
+          where,
+          order: [
+            ['nombre', 'ASC'],
+            ['id', 'ASC'],
+          ],
           raw: true,
-        })
-      : [],
+        }).then((rows) => ({ rows, count: rows.length })),
   ]);
 
-  const pagadoPorVenta = new Map<string, number>();
-  for (const a of abonos) {
-    pagadoPorVenta.set(a.ventaId, (pagadoPorVenta.get(a.ventaId) ?? 0) + Number(a.monto));
+  const { rows: clientes, count: totalRegistros } = resultadoClientes;
+  const paginacion = {
+    pagina,
+    limite: limite ?? totalRegistros,
+    totalRegistros,
+    totalPaginas:
+      !limite || totalRegistros === 0 ? (totalRegistros === 0 ? 0 : 1) : Math.ceil(totalRegistros / limite),
+  };
+
+  if (clientes.length === 0) {
+    return { clientes: [], paginacion };
   }
 
-  const saldoPorCliente = new Map<string, number>();
-  const creditosPorCliente = new Map<string, number>();
-  for (const v of ventasActivas) {
-    if (!v.clienteId) continue;
-    const saldo = Math.max(0, Number(v.total) - (pagadoPorVenta.get(v.id) ?? 0));
-    saldoPorCliente.set(v.clienteId, (saldoPorCliente.get(v.clienteId) ?? 0) + saldo);
-    creditosPorCliente.set(v.clienteId, (creditosPorCliente.get(v.clienteId) ?? 0) + 1);
-  }
-
-  const clientePorVenta = new Map<string, string>();
-  const tieneCreditoPorCliente = new Set<string>();
-  for (const v of ventasCreditoTodas) {
-    if (!v.clienteId) continue;
-    clientePorVenta.set(v.id, v.clienteId);
-    tieneCreditoPorCliente.add(v.clienteId);
-  }
-
+  const idsClientes = clientes.map((c) => c.id);
   const zona = usuario?.zonaHoraria ?? 'America/Guayaquil';
   const hoy = formatearYmdZona(new Date(), zona);
-  const tieneVencidaPorCliente = new Set<string>();
-  const tuvoAtrasoPorCliente = new Set<string>();
-  for (const q of cuotasCredito) {
-    const cId = clientePorVenta.get(q.ventaId);
-    if (!cId) continue;
-    if (q.estado === 'vencida' || (q.estado !== 'pagada' && q.fechaVencimiento < hoy)) {
-      tieneVencidaPorCliente.add(cId);
-    } else if (q.estado === 'pagada' && q.actualizadoEn) {
-      const fechaPago = formatearYmdZona(new Date(q.actualizadoEn), zona);
-      if (fechaPago > q.fechaVencimiento) {
-        tuvoAtrasoPorCliente.add(cId);
-      }
-    }
-  }
+  const bd = obtenerBaseDatos();
+
+  // R-03: calcula saldos, creditos activos y comportamiento en SQL solo para los clientes listados
+  const [resumenCreditos, resumenCuotas] = await Promise.all([
+    bd.query<{
+      clienteId: string;
+      creditosActivos: number;
+      saldoPendiente: string | number;
+    }>(
+      `SELECT
+         v.cliente_id AS "clienteId",
+         COUNT(*) FILTER (WHERE v.estado IN ('pendiente', 'abonada', 'vencida'))::int AS "creditosActivos",
+         COALESCE(
+           SUM(GREATEST(0, v.total - COALESCE(a.pagado, 0)))
+             FILTER (WHERE v.estado IN ('pendiente', 'abonada', 'vencida')),
+           0
+         )::bigint AS "saldoPendiente"
+       FROM ventas v
+       LEFT JOIN LATERAL (
+         SELECT COALESCE(SUM(ab.monto), 0)::bigint AS pagado
+         FROM abonos ab
+         WHERE ab.venta_id = v.id AND ab.estado = 'vigente'
+       ) a ON v.estado IN ('pendiente', 'abonada', 'vencida')
+       WHERE v.usuario_id = :usuarioId
+         AND v.modalidad = 'credito'
+         AND v.estado <> 'anulada'
+         AND v.cliente_id IN (:idsClientes)
+       GROUP BY v.cliente_id`,
+      { replacements: { usuarioId, idsClientes }, type: QueryTypes.SELECT },
+    ),
+    bd.query<{
+      clienteId: string;
+      tieneVencida: boolean;
+      tuvoAtraso: boolean;
+    }>(
+      `SELECT
+         v.cliente_id AS "clienteId",
+         BOOL_OR(q.estado = 'vencida' OR (q.estado <> 'pagada' AND q.fecha_vencimiento < CAST(:hoy AS date))) AS "tieneVencida",
+         BOOL_OR(
+           q.estado = 'pagada'
+           AND q.actualizado_en IS NOT NULL
+           AND CAST(q.actualizado_en AT TIME ZONE :zona AS date) > q.fecha_vencimiento
+         ) AS "tuvoAtraso"
+       FROM cuotas q
+       INNER JOIN ventas v ON v.id = q.venta_id AND v.usuario_id = :usuarioId
+       WHERE q.usuario_id = :usuarioId
+         AND v.modalidad = 'credito'
+         AND v.estado <> 'anulada'
+         AND v.cliente_id IN (:idsClientes)
+       GROUP BY v.cliente_id`,
+      { replacements: { usuarioId, idsClientes, hoy, zona }, type: QueryTypes.SELECT },
+    ),
+  ]);
+
+  const creditoPorCliente = new Map(resumenCreditos.map((r) => [r.clienteId, r]));
+  const cuotaPorCliente = new Map(resumenCuotas.map((r) => [r.clienteId, r]));
 
   const obtenerComportamiento = (
     cId: string,
   ): 'puntual' | 'con_atrasos' | 'moroso' | 'sin_creditos' => {
-    if (!tieneCreditoPorCliente.has(cId)) return 'sin_creditos';
-    if (tieneVencidaPorCliente.has(cId)) return 'moroso';
-    if (tuvoAtrasoPorCliente.has(cId)) return 'con_atrasos';
+    const infoCredito = creditoPorCliente.get(cId);
+    if (!infoCredito) return 'sin_creditos';
+    const infoCuota = cuotaPorCliente.get(cId);
+    if (infoCuota?.tieneVencida) return 'moroso';
+    if (infoCuota?.tuvoAtraso) return 'con_atrasos';
     return 'puntual';
   };
 
-  return clientes.map((c) => ({
-    id: c.id,
-    nombre: c.nombre,
-    telefono: c.telefono,
-    direccion: c.direccion,
-    notas: c.notas,
-    recordatoriosActivos: Boolean(c.recordatoriosActivos),
-    limiteCredito:
-      c.limiteCredito === null || c.limiteCredito === undefined ? null : Number(c.limiteCredito),
-    comportamientoPago: obtenerComportamiento(c.id),
-    saldoPendiente: saldoPorCliente.get(c.id) ?? 0,
-    creditosActivos: creditosPorCliente.get(c.id) ?? 0,
-    actualizadoEn: new Date(c.actualizadoEn).toISOString(),
-  }));
+  const lista = clientes.map((c) => {
+    const infoCredito = creditoPorCliente.get(c.id);
+    return {
+      id: c.id,
+      nombre: c.nombre,
+      telefono: c.telefono,
+      direccion: c.direccion,
+      notas: c.notas,
+      recordatoriosActivos: Boolean(c.recordatoriosActivos),
+      limiteCredito:
+        c.limiteCredito === null || c.limiteCredito === undefined ? null : Number(c.limiteCredito),
+      comportamientoPago: obtenerComportamiento(c.id),
+      saldoPendiente: Number(infoCredito?.saldoPendiente ?? 0),
+      creditosActivos: Number(infoCredito?.creditosActivos ?? 0),
+      actualizadoEn: new Date(c.actualizadoEn).toISOString(),
+    };
+  });
+
+  return { clientes: lista, paginacion };
+};
+
+export const listarClientesComercioWeb = async (usuarioId: string, busqueda?: string) => {
+  const { clientes } = await listarClientesComercioWebPaginado(usuarioId, { busqueda });
+  return clientes;
 };
 
 export const crearClienteComercioWeb = async (
@@ -686,11 +689,13 @@ export const obtenerDetalleClienteComercioWeb = async (usuarioId: string, client
   );
 };
 
-export const listarVentasComercioWeb = async (
+export const listarVentasComercioWebPaginado = async (
   usuarioId: string,
   filtros: {
     estado?: string | undefined;
     modalidad?: 'contado' | 'credito' | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
   },
 ) => {
   const where: Record<string, unknown> = { usuarioId };
@@ -701,13 +706,24 @@ export const listarVentasComercioWeb = async (
     where.modalidad = filtros.modalidad;
   }
 
-  const ventas = await Venta.findAll({
+  const limite =
+    typeof filtros.limite === 'number' && filtros.limite > 0
+      ? Math.min(200, Math.floor(filtros.limite))
+      : filtros.pagina !== undefined
+        ? 50
+        : 150;
+  const pagina =
+    typeof filtros.pagina === 'number' && filtros.pagina > 0 ? Math.floor(filtros.pagina) : 1;
+
+  const { rows: ventas, count: totalRegistros } = await Venta.findAndCountAll({
     where,
     order: [
       ['fecha', 'DESC'],
       ['creadoEn', 'DESC'],
+      ['id', 'DESC'],
     ],
-    limit: 150,
+    limit: limite,
+    offset: (pagina - 1) * limite,
     raw: true,
   });
 
@@ -739,7 +755,7 @@ export const listarVentasComercioWeb = async (
     pagadoPorVenta.set(a.ventaId, (pagadoPorVenta.get(a.ventaId) ?? 0) + Number(a.monto));
   }
 
-  return ventas.map((v) => {
+  const lista = ventas.map((v) => {
     const total = Number(v.total);
     const pagado = v.estado === 'anulada' ? 0 : Math.min(total, pagadoPorVenta.get(v.id) ?? 0);
     const saldo = v.estado === 'anulada' ? 0 : Math.max(0, total - pagado);
@@ -756,6 +772,29 @@ export const listarVentasComercioWeb = async (
       codigoComprobante: v.codigoComprobante ?? v.codigoProvisional ?? null,
     };
   });
+
+  return {
+    ventas: lista,
+    paginacion: {
+      pagina,
+      limite,
+      totalRegistros,
+      totalPaginas: totalRegistros === 0 ? 0 : Math.ceil(totalRegistros / limite),
+    },
+  };
+};
+
+export const listarVentasComercioWeb = async (
+  usuarioId: string,
+  filtros: {
+    estado?: string | undefined;
+    modalidad?: 'contado' | 'credito' | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
+  },
+) => {
+  const { ventas } = await listarVentasComercioWebPaginado(usuarioId, filtros);
+  return ventas;
 };
 
 export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId: string) => {
@@ -826,7 +865,10 @@ export const obtenerDetalleVentaComercioWeb = async (usuarioId: string, ventaId:
       estado: a.estado,
       motivoAnulacion: a.motivoAnulacion ?? null,
       codigoComprobante: a.codigoComprobante ?? a.codigoProvisional ?? null,
-      comprobanteImagenUrl: a.comprobanteImagenUrl ?? null,
+      comprobanteImagenUrl:
+        a.comprobanteImagenClave || a.comprobanteImagenUrl
+          ? `/api/v1/abonos/${a.id}/comprobante-imagen`
+          : null,
     };
   });
 
@@ -1020,26 +1062,41 @@ export const anularAbonoComercioWeb = async (
   return obtenerDetalleVentaComercioWeb(usuarioId, ventaId);
 };
 
-export const listarEgresosComercioWeb = async (
+export const listarEgresosComercioWebPaginado = async (
   usuarioId: string,
-  filtros: { tipo?: 'gasto' | 'inversion' | undefined },
+  filtros: {
+    tipo?: 'gasto' | 'inversion' | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
+  },
 ) => {
   const where: Record<string, unknown> = { usuarioId };
   if (filtros.tipo) {
     where.tipo = filtros.tipo;
   }
 
-  const filas = await Egreso.findAll({
+  const limite =
+    typeof filtros.limite === 'number' && filtros.limite > 0
+      ? Math.min(200, Math.floor(filtros.limite))
+      : filtros.pagina !== undefined
+        ? 50
+        : 200;
+  const pagina =
+    typeof filtros.pagina === 'number' && filtros.pagina > 0 ? Math.floor(filtros.pagina) : 1;
+
+  const { rows: filas, count: totalRegistros } = await Egreso.findAndCountAll({
     where,
     order: [
       ['fecha', 'DESC'],
       ['creadoEn', 'DESC'],
+      ['id', 'DESC'],
     ],
-    limit: 200,
+    limit: limite,
+    offset: (pagina - 1) * limite,
     raw: true,
   });
 
-  return filas.map((e) => ({
+  const egresos = filas.map((e) => ({
     id: e.id,
     tipo: e.tipo,
     concepto: e.concepto,
@@ -1049,6 +1106,28 @@ export const listarEgresosComercioWeb = async (
     motivoAnulacion: e.motivoAnulacion,
     actualizadoEn: new Date(e.actualizadoEn).toISOString(),
   }));
+
+  return {
+    egresos,
+    paginacion: {
+      pagina,
+      limite,
+      totalRegistros,
+      totalPaginas: totalRegistros === 0 ? 0 : Math.ceil(totalRegistros / limite),
+    },
+  };
+};
+
+export const listarEgresosComercioWeb = async (
+  usuarioId: string,
+  filtros: {
+    tipo?: 'gasto' | 'inversion' | undefined;
+    pagina?: number | undefined;
+    limite?: number | undefined;
+  },
+) => {
+  const { egresos } = await listarEgresosComercioWebPaginado(usuarioId, filtros);
+  return egresos;
 };
 
 export const crearEgresoComercioWeb = async (

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 import { esProduccion } from '../config/entorno.js';
 import { registrarEventoAuditoriaSeguro } from './auditoria.service.js';
@@ -56,16 +56,18 @@ export const obtenerDirectorioUploadsLocal = (): string =>
 export const usaAlmacenamientoLocalDesarrollo = (): boolean =>
   !esProduccion() && leerConfigR2() === null;
 
-const subirImagenR2 = async (
-  carpeta: string,
+const subirObjetoR2 = async (
+  carpeta: 'productos' | 'comprobantes',
   usuarioId: string,
   entidadId: string,
   mimeType: MimeImagenProducto,
   contenido: Buffer,
+  esPrivado: boolean,
 ): Promise<{ clave: string; url: string }> => {
   const config = leerConfigR2();
   const ext = EXTENSION_POR_MIME[mimeType];
   const clave = `${carpeta}/${usuarioId}/${entidadId}-${randomUUID()}.${ext}`;
+  const urlPrivada = `/api/v1/abonos/${entidadId}/comprobante-imagen`;
 
   if (!config) {
     if (esProduccion()) {
@@ -80,20 +82,24 @@ const subirImagenR2 = async (
     await writeFile(destino, contenido);
     return {
       clave,
-      url: `/api/v1/uploads/${clave}`,
+      url: esPrivado ? urlPrivada : `/api/v1/uploads/${clave}`,
     };
   }
 
   const cliente = crearClienteR2(config);
+  const bucketDestino = esPrivado
+    ? process.env.R2_PRIVATE_BUCKET?.trim() || config.bucket
+    : config.bucket;
 
   try {
     await cliente.send(
       new PutObjectCommand({
-        Bucket: config.bucket,
+        Bucket: bucketDestino,
         Key: clave,
         Body: contenido,
         ContentType: mimeType,
-        CacheControl: 'public, max-age=31536000, immutable',
+        // FASE 1: catalogo publico es inmutable; comprobantes financieros nunca usan cache publica
+        CacheControl: esPrivado ? 'private, no-store' : 'public, max-age=31536000, immutable',
       }),
     );
   } catch {
@@ -102,7 +108,7 @@ const subirImagenR2 = async (
 
   return {
     clave,
-    url: `${config.publicUrl}/${clave}`,
+    url: esPrivado ? urlPrivada : `${config.publicUrl}/${clave}`,
   };
 };
 
@@ -112,7 +118,7 @@ export const subirImagenProductoR2 = (
   mimeType: MimeImagenProducto,
   contenido: Buffer,
 ): Promise<{ clave: string; url: string }> =>
-  subirImagenR2('productos', usuarioId, productoId, mimeType, contenido);
+  subirObjetoR2('productos', usuarioId, productoId, mimeType, contenido, false);
 
 export const subirComprobanteAbonoR2 = (
   usuarioId: string,
@@ -120,7 +126,49 @@ export const subirComprobanteAbonoR2 = (
   mimeType: MimeImagenProducto,
   contenido: Buffer,
 ): Promise<{ clave: string; url: string }> =>
-  subirImagenR2('comprobantes', usuarioId, abonoId, mimeType, contenido);
+  subirObjetoR2('comprobantes', usuarioId, abonoId, mimeType, contenido, true);
+
+export const leerComprobanteAbonoR2 = async (
+  clave: string,
+): Promise<{ contenido: Buffer; mimeType: MimeImagenProducto } | null> => {
+  const ext = path.extname(clave).toLowerCase();
+  const mimeType: MimeImagenProducto =
+    ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  const config = leerConfigR2();
+
+  if (!config) {
+    if (esProduccion()) {
+      throw new ErrorR2('r2_no_configurado');
+    }
+    const baseUploads = obtenerDirectorioUploadsLocal();
+    const destino = path.resolve(baseUploads, clave);
+    if (!destino.startsWith(baseUploads + path.sep)) {
+      return null;
+    }
+    const { readFile } = await import('node:fs/promises');
+    const contenido = await readFile(destino).catch(() => null);
+    return contenido ? { contenido, mimeType } : null;
+  }
+
+  const cliente = crearClienteR2(config);
+  const bucketOrigen = process.env.R2_PRIVATE_BUCKET?.trim() || config.bucket;
+  try {
+    const resp = await cliente.send(
+      new GetObjectCommand({
+        Bucket: bucketOrigen,
+        Key: clave,
+      }),
+    );
+    if (!resp.Body) return null;
+    const bytes = await resp.Body.transformToByteArray();
+    return {
+      contenido: Buffer.from(bytes),
+      mimeType: (resp.ContentType as MimeImagenProducto | undefined) ?? mimeType,
+    };
+  } catch {
+    return null;
+  }
+};
 
 export const eliminarObjetoR2 = async (
   clave: string | null | undefined,

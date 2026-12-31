@@ -8,9 +8,9 @@ import {
   crearClienteComercioWeb,
   crearEgresoComercioWeb,
   ErrorComercioWeb,
-  listarClientesComercioWeb,
-  listarEgresosComercioWeb,
-  listarVentasComercioWeb,
+  listarClientesComercioWebPaginado,
+  listarEgresosComercioWebPaginado,
+  listarVentasComercioWebPaginado,
   obtenerDetalleClienteComercioWeb,
   obtenerDetalleVentaComercioWeb,
   obtenerResumenComercioWeb,
@@ -77,14 +77,20 @@ const crearEgresoWebSchema = z
 const ventasQuerySchema = z.object({
   estado: z.enum(['todas', 'pagada', 'abonada', 'pendiente', 'vencida', 'anulada']).optional(),
   modalidad: z.enum(['contado', 'credito']).optional(),
+  pagina: z.coerce.number().int().min(1).optional(),
+  limite: z.coerce.number().int().min(1).max(200).optional(),
 });
 
 const egresosQuerySchema = z.object({
   tipo: z.enum(['gasto', 'inversion']).optional(),
+  pagina: z.coerce.number().int().min(1).optional(),
+  limite: z.coerce.number().int().min(1).max(200).optional(),
 });
 
 const clientesQuerySchema = z.object({
   busqueda: z.string().trim().max(120).optional(),
+  pagina: z.coerce.number().int().min(1).optional(),
+  limite: z.coerce.number().int().min(1).max(200).optional(),
 });
 
 const responderErrorValidacion = (res: Response, parsed: z.ZodSafeParseError<unknown>) => {
@@ -126,8 +132,12 @@ export const listarClientesComercio = async (
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const clientes = await listarClientesComercioWeb(identidad.usuarioId, parsed.data.busqueda);
-    res.status(200).json({ clientes });
+    const resultado = await listarClientesComercioWebPaginado(identidad.usuarioId, parsed.data);
+    res.status(200).json(
+      parsed.data.pagina !== undefined || parsed.data.limite !== undefined
+        ? resultado
+        : { clientes: resultado.clientes },
+    );
   } catch (error) {
     next(error);
   }
@@ -191,8 +201,12 @@ export const listarVentasComercio = async (
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const ventas = await listarVentasComercioWeb(identidad.usuarioId, parsed.data);
-    res.status(200).json({ ventas });
+    const resultado = await listarVentasComercioWebPaginado(identidad.usuarioId, parsed.data);
+    res.status(200).json(
+      parsed.data.pagina !== undefined || parsed.data.limite !== undefined
+        ? resultado
+        : { ventas: resultado.ventas },
+    );
   } catch (error) {
     next(error);
   }
@@ -237,8 +251,12 @@ export const listarEgresosComercio = async (
   }
   try {
     const identidad = obtenerIdentidadAcceso(res);
-    const egresos = await listarEgresosComercioWeb(identidad.usuarioId, parsed.data);
-    res.status(200).json({ egresos });
+    const resultado = await listarEgresosComercioWebPaginado(identidad.usuarioId, parsed.data);
+    res.status(200).json(
+      parsed.data.pagina !== undefined || parsed.data.limite !== undefined
+        ? resultado
+        : { egresos: resultado.egresos },
+    );
   } catch (error) {
     next(error);
   }
