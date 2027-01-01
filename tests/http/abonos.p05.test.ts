@@ -380,11 +380,14 @@ describe('P-05 — RF-22, RF-23 y RF-24 por /sync', () => {
 
   test('RF-24 CA6: el job horario vence cuotas y venta sin requerir un abono', async () => {
     const identidad = await crearIdentidad();
+    const hoyMs = Date.now();
+    const fechaAyer = new Date(hoyMs - 2 * 86_400_000).toISOString().slice(0, 10);
+    const fechaFutura = new Date(hoyMs + 28 * 86_400_000).toISOString().slice(0, 10);
     const venta = await prepararVenta(identidad, {
-      fecha_primera_cuota: '2026-11-30',
+      fecha_primera_cuota: fechaAyer,
       cuotas: [
-        { id: randomUUID(), numero: 1, fecha_vencimiento: '2026-11-30', monto: 2500 },
-        { id: randomUUID(), numero: 2, fecha_vencimiento: '2026-12-30', monto: 2500 },
+        { id: randomUUID(), numero: 1, fecha_vencimiento: fechaAyer, monto: 2500 },
+        { id: randomUUID(), numero: 2, fecha_vencimiento: fechaFutura, monto: 2500 },
       ],
     });
 
