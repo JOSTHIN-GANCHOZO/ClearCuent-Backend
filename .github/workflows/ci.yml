@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: clearcuent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://postgres:postgres_ci_password@localhost:5432/clearcuent_test
+      DATABASE_TEST_URL: postgres://postgres:postgres_ci_password@localhost:5432/clearcuent_test
+      JWT_ACCESS_SECRET: ci_access_secret_clearcuent_no_produccion_0123456789
+      JWT_REFRESH_SECRET: ci_refresh_secret_clearcuent_no_produccion_0123456789
+      VERIFICACION_CORREO_SECRET: ci_verificacion_secret_clearcuent_0123456789
+      RECOVERY_CODE_SECRET: ci_recovery_secret_clearcuent_0123456789
+      SYNC_CURSOR_SECRET: ci_cursor_secret_clearcuent_0123456789
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx sequelize-cli db:migrate
+      - run: npm test
